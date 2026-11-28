@@ -262,6 +262,13 @@ static const struct of_device_id qcom_ubwc_configs[] __maybe_unused = {
 	{ .compatible = "qcom,sm7125", .data = &sc7180_data },
 	{ .compatible = "qcom,sm7150", .data = &sm7150_data, },
 	{ .compatible = "qcom,sm7225", .data = &sm6350_data, },
+	/*
+	 * BRINGUP (not for upstream): the Xiaomi gauguin bootloader replaces the
+	 * root compatible with the downstream "qcom,lagoon-qrd", "qcom,lagoon",
+	 * "qcom,qrd" from its dtbo partition. Lagoon is the downstream name of
+	 * SM6350/SM7225.
+	 */
+	{ .compatible = "qcom,lagoon", .data = &sm6350_data, },
 	{ .compatible = "qcom,sm7325", .data = &sc7280_data, },
 	{ .compatible = "qcom,sm8150", .data = &sm8150_data, },
 	{ .compatible = "qcom,sm8250", .data = &sm8250_data, },
