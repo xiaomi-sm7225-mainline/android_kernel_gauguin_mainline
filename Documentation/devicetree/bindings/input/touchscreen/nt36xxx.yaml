@@ -18,6 +18,7 @@ properties:
     enum:
         - novatek,nt36525-spi
         - novatek,nt36672a-spi
+        - novatek,nt36672c-spi
         - novatek,nt36675-spi
         - novatek,nt36676f-spi
         - novatek,nt36772-spi

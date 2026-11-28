@@ -121,6 +121,18 @@ struct nt36xxx_ts {
 };
 
 static const struct nt36xxx_trim_table trim_id_table[] = {
+	/*
+	 * NT36672C (e.g. Xiaomi gauguin TDDI): same memory map and hw CRC
+	 * download flow as NT36675. Must come before the masked generic
+	 * "xx xx xx 72 66 03" entries below. Values from the vendor driver.
+	 */
+	{
+		.id = { 0x0C, 0xFF, 0xFF, 0x72, 0x66, 0x03 },
+		.mask = { 1, 0, 0, 1, 1, 1 },
+		.mapid = NT36672C_IC,
+		.carrier_system = 2,
+		.hw_crc = 2,
+	},
 	/* TODO: port and test all related module */
 	{
 		.id = { 0x0A, 0xFF, 0xFF, 0x72, 0x66, 0x03 },
@@ -608,6 +620,8 @@ static int nt36xxx_chip_version_init(struct nt36xxx_ts *ts)
 
 	do {
 		ret = regmap_raw_read(ts->regmap, ts->mmap[MMAP_MAGIC_NUMBER_0X1F64E_ADDR], buf, 7);
+		if (!ret)
+			dev_info(ts->dev, "chip id %*ph\n", 6, &buf[1]);
 
 		if (ret)
 			continue;
@@ -1138,7 +1152,7 @@ static int nt36xxx_input_dev_config(struct nt36xxx_ts *ts, const struct input_id
 	return 0;
 }
 
-static int nt36xxx_of_compatible(struct device *dev)
+static int __maybe_unused nt36xxx_of_compatible(struct device *dev)
 {
 	struct device_node *np = dev->of_node;
 
@@ -1255,7 +1269,12 @@ skip_regulators:
 		return ret;
 	}
 
-	ret = nt36xxx_of_compatible(dev);
+	/*
+	 * gauguin: the "tianma"/"nt36" bootargs check in
+	 * nt36xxx_of_compatible() is miatoll specific; the DT compatible is
+	 * enough to select the device.
+	 */
+	ret = 0;
 	if (ret) {
 		return ret;
 	}

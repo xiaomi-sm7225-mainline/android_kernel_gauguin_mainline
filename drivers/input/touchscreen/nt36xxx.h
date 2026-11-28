@@ -44,6 +44,7 @@ enum nt36xxx_chips {
         NT36772_IC,
         NT36675_IC,
         NT36870_IC,
+        NT36672C_IC,
         NTMAX_IC,
 };
 
