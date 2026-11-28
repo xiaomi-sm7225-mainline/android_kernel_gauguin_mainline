@@ -740,12 +740,18 @@ static const struct regmap_config disp_cc_sm6350_regmap_config = {
 	.fast_io = true,
 };
 
+static const struct qcom_reset_map disp_cc_sm6350_resets[] = {
+	[DISP_CC_MDSS_CORE_BCR] = { 0x1000 },
+};
+
 static const struct qcom_cc_desc disp_cc_sm6350_desc = {
 	.config = &disp_cc_sm6350_regmap_config,
 	.clks = disp_cc_sm6350_clocks,
 	.num_clks = ARRAY_SIZE(disp_cc_sm6350_clocks),
 	.gdscs = disp_cc_sm6350_gdscs,
 	.num_gdscs = ARRAY_SIZE(disp_cc_sm6350_gdscs),
+	.resets = disp_cc_sm6350_resets,
+	.num_resets = ARRAY_SIZE(disp_cc_sm6350_resets),
 };
 
 static const struct of_device_id disp_cc_sm6350_match_table[] = {
