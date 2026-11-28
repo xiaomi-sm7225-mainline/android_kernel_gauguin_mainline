@@ -969,6 +969,7 @@ properties:
       - items:
           - enum:
               - fairphone,fp4
+              - xiaomi,gauguin
           - const: qcom,sm7225
 
       - items:
