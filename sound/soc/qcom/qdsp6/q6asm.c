@@ -655,8 +655,8 @@ static int32_t q6asm_stream_callback(struct apr_device *adev,
 			}
 			break;
 		default:
-			dev_err(ac->dev, "command[0x%x] not expecting rsp\n",
-				result->opcode);
+			dev_err(ac->dev, "command[0x%x] not expecting rsp (status 0x%x, token 0x%x)\n",
+				result->opcode, result->status, hdr->token);
 			break;
 		}
 
