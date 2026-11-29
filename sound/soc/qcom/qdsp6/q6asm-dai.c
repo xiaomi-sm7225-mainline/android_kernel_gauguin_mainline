@@ -333,8 +333,16 @@ static int q6asm_dai_trigger(struct snd_soc_component *component,
 				       0, 0, 0);
 		break;
 	case SNDRV_PCM_TRIGGER_STOP:
+		/*
+		 * STOP discards the remaining data (draining is done by the ALSA
+		 * core before it stops the stream), so pause the playback session
+		 * instead of requesting end-of-stream. After CMD_EOS the DSP rejects
+		 * further writes and the CMD_CLOSE sent by the next prepare(), so
+		 * the stream could not recover from an xrun.
+		 */
 		ret = q6asm_cmd_nowait(prtd->audio_client, prtd->stream_id,
-				       CMD_EOS);
+				       substream->stream == SNDRV_PCM_STREAM_PLAYBACK ?
+				       CMD_PAUSE : CMD_EOS);
 		break;
 	case SNDRV_PCM_TRIGGER_SUSPEND:
 	case SNDRV_PCM_TRIGGER_PAUSE_PUSH:
