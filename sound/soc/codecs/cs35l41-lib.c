@@ -94,6 +94,7 @@ static bool cs35l41_readable_reg(struct device *dev, unsigned int reg)
 	case CS35L41_PROTECT_REL_ERR_IGN:
 	case CS35L41_GPIO_PAD_CONTROL:
 	case CS35L41_JTAG_CONTROL:
+	case CS35L41_DEVID_OTP:
 	case CS35L41_PWRMGT_CTL:
 	case CS35L41_WAKESRC_CTL:
 	case CS35L41_PWRMGT_STS:
@@ -381,6 +382,7 @@ static bool cs35l41_volatile_reg(struct device *dev, unsigned int reg)
 	case CS35L41_FABID:
 	case CS35L41_REVID:
 	case CS35L41_OTPID:
+	case CS35L41_DEVID_OTP:
 	case CS35L41_TEST_KEY_CTL:
 	case CS35L41_USER_KEY_CTL:
 	case CS35L41_PWRMGT_CTL:
@@ -734,6 +736,20 @@ static const struct cs35l41_otp_map_element_t cs35l41_otp_map_map[] = {
 	},
 };
 
+/*
+ * The low-voltage variant (CS35L41LV) reports its own device ID in DEVID_OTP
+ * and stores the trim values further into the OTP memory.
+ */
+static const struct cs35l41_otp_map_element_t cs35l41lv_otp_map_map[] = {
+	{
+		.id = 0x01,
+		.map = otp_map_1,
+		.num_elements = ARRAY_SIZE(otp_map_1),
+		.bit_offset = 16,
+		.word_offset = 4,
+	},
+};
+
 struct regmap_config cs35l41_regmap_i2c = {
 	.reg_bits = 32,
 	.val_bits = 32,
@@ -767,13 +783,19 @@ struct regmap_config cs35l41_regmap_spi = {
 };
 EXPORT_SYMBOL_GPL(cs35l41_regmap_spi);
 
-static const struct cs35l41_otp_map_element_t *cs35l41_find_otp_map(u32 otp_id)
+static const struct cs35l41_otp_map_element_t *cs35l41_find_otp_map(u32 otp_id, u32 devid_otp)
 {
-	int i;
+	const struct cs35l41_otp_map_element_t *maps = cs35l41_otp_map_map;
+	int i, num_maps = ARRAY_SIZE(cs35l41_otp_map_map);
 
-	for (i = 0; i < ARRAY_SIZE(cs35l41_otp_map_map); i++) {
-		if (cs35l41_otp_map_map[i].id == otp_id)
-			return &cs35l41_otp_map_map[i];
+	if (devid_otp == CS35L41LV_CHIP_ID) {
+		maps = cs35l41lv_otp_map_map;
+		num_maps = ARRAY_SIZE(cs35l41lv_otp_map_map);
+	}
+
+	for (i = 0; i < num_maps; i++) {
+		if (maps[i].id == otp_id)
+			return &maps[i];
 	}
 
 	return NULL;
@@ -818,7 +840,7 @@ int cs35l41_otp_unpack(struct device *dev, struct regmap *regmap)
 	const struct cs35l41_otp_packed_element_t *otp_map;
 	int bit_offset, word_offset, ret, i;
 	unsigned int bit_sum = 8;
-	u32 otp_val, otp_id_reg;
+	u32 otp_val, otp_id_reg, devid_otp;
 	u32 *otp_mem;
 
 	otp_mem = kmalloc_array(CS35L41_OTP_SIZE_WORDS, sizeof(*otp_mem), GFP_KERNEL);
@@ -831,7 +853,13 @@ int cs35l41_otp_unpack(struct device *dev, struct regmap *regmap)
 		goto err_otp_unpack;
 	}
 
-	otp_map_match = cs35l41_find_otp_map(otp_id_reg);
+	ret = regmap_read(regmap, CS35L41_DEVID_OTP, &devid_otp);
+	if (ret) {
+		dev_err(dev, "Read OTP device ID failed: %d\n", ret);
+		goto err_otp_unpack;
+	}
+
+	otp_map_match = cs35l41_find_otp_map(otp_id_reg, devid_otp);
 
 	if (!otp_map_match) {
 		dev_err(dev, "OTP Map matching ID %d not found\n", otp_id_reg);
