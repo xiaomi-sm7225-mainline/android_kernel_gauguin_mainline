@@ -2277,15 +2277,20 @@ static int qca_power_off(struct hci_dev *hdev)
 	hu->hdev->hw_error = NULL;
 	hu->hdev->reset = NULL;
 
-	timer_delete_sync(&qca->wake_retrans_timer);
-	timer_delete_sync(&qca->tx_idle_timer);
-
 	/* Stop sending shutdown command if soc crashes. */
 	if (soc_type != QCA_ROME
 		&& qca->memdump_state == QCA_MEMDUMP_IDLE) {
 		qca_send_pre_shutdown_cmd(hdev);
 		usleep_range(8000, 10000);
 	}
+
+	/*
+	 * Sending the pre-shutdown command re-arms the IBS idle timer. Stop
+	 * the timers only now, or the idle timeout sends a SLEEP indication
+	 * to the already powered off controller.
+	 */
+	timer_delete_sync(&qca->wake_retrans_timer);
+	timer_delete_sync(&qca->tx_idle_timer);
 
 	qca_power_shutdown(hu);
 	return 0;
