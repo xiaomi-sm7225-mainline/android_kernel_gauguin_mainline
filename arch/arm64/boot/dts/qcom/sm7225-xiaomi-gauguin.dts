@@ -19,6 +19,7 @@
 #include <dt-bindings/input/input.h>
 #include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
 #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
+#include <dt-bindings/sound/qcom,q6asm.h>
 #include "sm7225.dtsi"
 #include "pm6150l.dtsi"
 #include "pm6350.dtsi"
@@ -124,6 +125,12 @@
 			qcom,vmid = <QCOM_SCM_VMID_MSS_MSA>;
 		};
 	};
+};
+
+&adsp {
+	firmware-name = "qcom/sm7225/xiaomi/gauguin/adsp.mbn";
+
+	status = "okay";
 };
 
 &apps_rsc {
@@ -380,12 +387,62 @@
 	status = "okay";
 };
 
+&gpi_dma1 {
+	status = "okay";
+};
+
 &gpu {
 	status = "okay";
 };
 
 &gpu_zap_shader {
 	firmware-name = "qcom/sm7225/xiaomi/gauguin/a615_zap.mbn";
+};
+
+&i2c7 {
+	status = "okay";
+
+	/* Loudspeaker (bottom), right channel on the tertiary MI2S downstream */
+	speaker_amp: amplifier@40 {
+		compatible = "cirrus,cs35l41";
+		reg = <0x40>;
+		interrupts-extended = <&tlmm 12 IRQ_TYPE_LEVEL_LOW>;
+		/* Shared with amplifier@41, see there */
+		reset-gpios = <&tlmm 47 GPIO_ACTIVE_HIGH>;
+		pinctrl-0 = <&spk_amp_int_default>;
+		pinctrl-names = "default";
+		cirrus,boost-type = <0>;
+		cirrus,boost-peak-milliamp = <4000>;
+		cirrus,boost-ind-nanohenry = <1000>;
+		cirrus,boost-cap-microfarad = <15>;
+		cirrus,asp-sdout-hiz = <1>;
+		cirrus,gpio2-src-select = <4>;
+		cirrus,gpio2-output-enable;
+		sound-name-prefix = "SPK";
+		#sound-dai-cells = <1>;
+	};
+
+	/* Earpiece */
+	earpiece_amp: amplifier@41 {
+		compatible = "cirrus,cs35l41";
+		reg = <0x41>;
+		interrupts-extended = <&tlmm 48 IRQ_TYPE_LEVEL_LOW>;
+		/*
+		 * The reset line (GPIO 47) is shared with amplifier@40, which
+		 * requests it; a GPIO cannot be requested by two devices.
+		 */
+		pinctrl-0 = <&rcv_amp_int_default>;
+		pinctrl-names = "default";
+		cirrus,boost-type = <0>;
+		cirrus,boost-peak-milliamp = <4000>;
+		cirrus,boost-ind-nanohenry = <1000>;
+		cirrus,boost-cap-microfarad = <15>;
+		cirrus,asp-sdout-hiz = <1>;
+		cirrus,gpio2-src-select = <4>;
+		cirrus,gpio2-output-enable;
+		sound-name-prefix = "RCV";
+		#sound-dai-cells = <1>;
+	};
 };
 
 &mdss {
@@ -491,12 +548,60 @@
 	status = "okay";
 };
 
+&q6afedai {
+	dai@14 {
+		reg = <TERTIARY_MI2S_RX>;
+		qcom,sd-lines = <0>;
+	};
+};
+
+&q6asmdai {
+	dai@0 {
+		reg = <MSM_FRONTEND_DAI_MULTIMEDIA1>;
+	};
+};
+
 &qupv3_id_0 {
+	status = "okay";
+};
+
+&qupv3_id_1 {
 	status = "okay";
 };
 
 &removed_region {
 	reg = <0x0 0xc0000000 0x0 0x7b00000>;
+};
+
+&sound {
+	compatible = "xiaomi,gauguin-sndcard";
+	model = "Xiaomi Mi 10T Lite";
+	pinctrl-0 = <&ter_mi2s_active>;
+	pinctrl-names = "default";
+
+	mm1-dai-link {
+		link-name = "MultiMedia1";
+
+		cpu {
+			sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA1>;
+		};
+	};
+
+	speaker-dai-link {
+		link-name = "Speaker Playback";
+
+		cpu {
+			sound-dai = <&q6afedai TERTIARY_MI2S_RX>;
+		};
+
+		platform {
+			sound-dai = <&q6routing>;
+		};
+
+		codec {
+			sound-dai = <&speaker_amp 0>, <&earpiece_amp 0>;
+		};
+	};
 };
 
 &spi0 {
@@ -525,6 +630,29 @@
 
 &tlmm {
 	gpio-reserved-ranges = <13 4>, <45 2>, <56 2>;
+
+	spk_amp_int_default: spk-amp-int-default-state {
+		pins = "gpio12";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-pull-up;
+		input-enable;
+	};
+
+	rcv_amp_int_default: rcv-amp-int-default-state {
+		pins = "gpio48";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-pull-up;
+		input-enable;
+	};
+
+	ter_mi2s_active: ter-mi2s-active-state {
+		pins = "gpio60", "gpio72", "gpio73", "gpio74";
+		function = "mi2s_2";
+		drive-strength = <8>;
+		bias-disable;
+	};
 
 	ts_int_default: ts-int-default-state {
 		pins = "gpio22";
