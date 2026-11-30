@@ -1248,7 +1248,14 @@ static int fastrpc_internal_invoke(struct fastrpc_user *fl,  u32 kernel,
 		if (!wait_for_completion_timeout(&ctx->work, 10 * HZ))
 			err = -ETIMEDOUT;
 	} else {
-		err = wait_for_completion_interruptible(&ctx->work);
+		/*
+		 * Freezable: let system suspend freeze the caller in place
+		 * instead of interrupting the call. An interrupted call stays
+		 * pending on the DSP while the restarted syscall sends a new
+		 * one, which e.g. the sensors PD treats as a fatal error.
+		 */
+		err = wait_for_completion_state(&ctx->work,
+						TASK_INTERRUPTIBLE | TASK_FREEZABLE);
 	}
 
 	if (err)
