@@ -193,6 +193,32 @@
 			status = "disabled";
 		};
 
+		pm7250b_qg: fuel-gauge@4800 {
+			compatible = "qcom,pm7250b-qg";
+			reg = <0x4800>;
+			interrupts = <PM7250B_SID 0x48 0x0 IRQ_TYPE_EDGE_BOTH>,
+				     <PM7250B_SID 0x48 0x1 IRQ_TYPE_EDGE_BOTH>,
+				     <PM7250B_SID 0x48 0x2 IRQ_TYPE_EDGE_RISING>,
+				     <PM7250B_SID 0x48 0x3 IRQ_TYPE_EDGE_RISING>,
+				     <PM7250B_SID 0x48 0x4 IRQ_TYPE_EDGE_RISING>;
+			interrupt-names = "batt-missing",
+					  "vbat-low",
+					  "vbat-empty",
+					  "fifo-done",
+					  "good-ocv";
+			nvmem = <&pm7250b_sdam_2>;
+			power-supplies = <&pm7250b_typec>;
+			status = "disabled";
+		};
+
+		pm7250b_sdam_2: nvram@b100 {
+			compatible = "qcom,spmi-sdam";
+			reg = <0xb100>;
+			#address-cells = <1>;
+			#size-cells = <1>;
+			ranges = <0 0xb100 0x100>;
+		};
+
 		pm7250b_gpios: gpio@c000 {
 			compatible = "qcom,pm7250b-gpio", "qcom,spmi-gpio";
 			reg = <0xc000>;
