@@ -16,6 +16,7 @@
 
 #include <linux/bitfield.h>
 #include <linux/cleanup.h>
+#include <linux/devm-helpers.h>
 #include <linux/errno.h>
 #include <linux/iio/consumer.h>
 #include <linux/interrupt.h>
@@ -84,6 +85,9 @@
 
 #define QG_OCV_STALE_SECS		180
 
+/* Charge counting between OCV measurements: battery current sample period */
+#define QG_CC_PERIOD_MS			5000
+
 struct qcom_qg {
 	struct device *dev;
 	struct regmap *regmap;
@@ -106,6 +110,17 @@ struct qcom_qg {
 	unsigned int ocv_uv;
 	time64_t ocv_time;
 	bool batt_present;
+
+	/*
+	 * Charge counting: the OCV is only measured when the battery current
+	 * stays very low (sleep), so between measurements the capacity is
+	 * the one at the last OCV plus the charge counted since.
+	 */
+	struct mutex cc_lock; /* protects the charge counting state */
+	struct delayed_work cc_work;
+	int anchor_cap;		/* capacity at the last OCV, -1: not computed */
+	s64 cc_uah;		/* charge into the battery since the last OCV */
+	ktime_t cc_last;
 };
 
 static inline unsigned int qg_raw_to_uv(u16 raw)
@@ -287,6 +302,34 @@ release:
 	return ret;
 }
 
+/* A new OCV was measured: restart charge counting from it */
+static void qg_cc_reanchor(struct qcom_qg *qg)
+{
+	guard(mutex)(&qg->cc_lock);
+	qg->anchor_cap = -1;
+	qg->cc_uah = 0;
+	qg->cc_last = ktime_get_boottime();
+}
+
+static void qg_cc_work(struct work_struct *work)
+{
+	struct qcom_qg *qg = container_of(work, struct qcom_qg, cc_work.work);
+	ktime_t now;
+	int ibat_ua;
+
+	if (qg->batt_present && !qg_read_ibat(qg, &ibat_ua)) {
+		scoped_guard(mutex, &qg->cc_lock) {
+			now = ktime_get_boottime();
+			qg->cc_uah += div_s64((s64)ibat_ua *
+					      ktime_ms_delta(now, qg->cc_last),
+					      MSEC_PER_SEC * 3600);
+			qg->cc_last = now;
+		}
+	}
+
+	schedule_delayed_work(&qg->cc_work, msecs_to_jiffies(QG_CC_PERIOD_MS));
+}
+
 static int qg_update_ocv(struct qcom_qg *qg)
 {
 	unsigned int status2;
@@ -311,11 +354,13 @@ static int qg_update_ocv(struct qcom_qg *qg)
 
 	qg->ocv_uv = ocv_uv;
 	qg->ocv_time = ktime_get_seconds();
+	qg_cc_reanchor(qg);
 
 	return 0;
 }
 
-static int qg_get_capacity(struct qcom_qg *qg, int *capacity)
+/* Capacity at the last OCV, in percent */
+static int qg_get_ocv_capacity(struct qcom_qg *qg, int *capacity)
 {
 	int temp_decidegc;
 	int cap, ret;
@@ -342,6 +387,44 @@ static int qg_get_capacity(struct qcom_qg *qg, int *capacity)
 
 	*capacity = clamp(cap, 0, 100);
 
+	return 0;
+}
+
+/* Charge in the battery: at the last OCV plus counted since, in uAh */
+static int qg_get_charge_now(struct qcom_qg *qg, int *charge_uah)
+{
+	int full, ret;
+
+	if (!qg->batt_info || qg->batt_info->charge_full_design_uah <= 0)
+		return -ENODATA;
+	full = qg->batt_info->charge_full_design_uah;
+
+	guard(mutex)(&qg->cc_lock);
+
+	if (qg->anchor_cap < 0) {
+		ret = qg_get_ocv_capacity(qg, &qg->anchor_cap);
+		if (ret) {
+			qg->anchor_cap = -1;
+			return ret;
+		}
+	}
+
+	*charge_uah = clamp_t(s64, div_s64((s64)qg->anchor_cap * full, 100) +
+			      qg->cc_uah, 0, full);
+	return 0;
+}
+
+static int qg_get_capacity(struct qcom_qg *qg, int *capacity)
+{
+	int charge_uah, ret;
+
+	ret = qg_get_charge_now(qg, &charge_uah);
+	if (ret)
+		return ret;
+
+	*capacity = clamp(DIV_ROUND_CLOSEST(charge_uah * 100LL /* % */,
+					    qg->batt_info->charge_full_design_uah),
+			  0, 100);
 	return 0;
 }
 
@@ -586,6 +669,12 @@ static int qg_get_property(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_CHARGE_FULL:
 		return qg_get_charge_full(qg, &val->intval);
 
+	case POWER_SUPPLY_PROP_CHARGE_NOW:
+	case POWER_SUPPLY_PROP_CHARGE_COUNTER:
+		if (!qg->batt_present)
+			return -ENODATA;
+		return qg_get_charge_now(qg, &val->intval);
+
 	case POWER_SUPPLY_PROP_VOLTAGE_AVG: {
 		u16 raw;
 
@@ -635,6 +724,8 @@ static enum power_supply_property qg_properties[] = {
 	POWER_SUPPLY_PROP_CAPACITY,
 	POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN,
 	POWER_SUPPLY_PROP_CHARGE_FULL,
+	POWER_SUPPLY_PROP_CHARGE_NOW,
+	POWER_SUPPLY_PROP_CHARGE_COUNTER,
 	POWER_SUPPLY_PROP_TEMP,
 };
 
@@ -678,6 +769,8 @@ static int qcom_qg_probe(struct platform_device *pdev)
 
 	qg->dev = dev;
 	mutex_init(&qg->lock);
+	mutex_init(&qg->cc_lock);
+	qg->anchor_cap = -1;
 
 	qg->regmap = dev_get_regmap(dev->parent, NULL);
 	if (!qg->regmap)
@@ -717,6 +810,7 @@ static int qcom_qg_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, ret, "Failed to read PON OCV");
 
 	qg->ocv_time = ktime_get_seconds();
+	qg->cc_last = ktime_get_boottime();
 
 	ret = qg_read_vbat(qg, &qg->vbat_uv);
 	if (ret)
@@ -769,6 +863,11 @@ static int qcom_qg_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, qg);
 
+	ret = devm_delayed_work_autocancel(dev, &qg->cc_work, qg_cc_work);
+	if (ret)
+		return ret;
+	schedule_delayed_work(&qg->cc_work, msecs_to_jiffies(QG_CC_PERIOD_MS));
+
 	dev_dbg(dev, "QG: batt=%s OCV=%u uV VBAT=%u uV\n",
 		qg->batt_present ? "present" : "absent",
 		qg->ocv_uv, qg->vbat_uv);
@@ -787,6 +886,15 @@ static int qcom_qg_suspend(struct device *dev)
 	 */
 	dev_dbg(qg->dev, "Suspending, last OCV=%u uV\n", qg->ocv_uv);
 
+	/*
+	 * Count up to now and stop: the awake current must not be applied
+	 * to the time asleep. The (small) sleep current is not counted; a
+	 * good OCV measured while asleep re-anchors the capacity anyway.
+	 */
+	cancel_delayed_work_sync(&qg->cc_work);
+	qg_cc_work(&qg->cc_work.work);
+	cancel_delayed_work_sync(&qg->cc_work);
+
 	return 0;
 }
 
@@ -799,10 +907,15 @@ static int qcom_qg_resume(struct device *dev)
 	 * the sleep state. Check for it and update our cached value.
 	 * Also refresh the battery voltage.
 	 */
+	scoped_guard(mutex, &qg->cc_lock)
+		qg->cc_last = ktime_get_boottime();
+
 	scoped_guard(mutex, &qg->lock)
 		qg_update_ocv(qg);
 
 	qg_read_vbat(qg, &qg->vbat_uv);
+
+	schedule_delayed_work(&qg->cc_work, msecs_to_jiffies(QG_CC_PERIOD_MS));
 
 	dev_dbg(qg->dev, "Resumed, OCV=%u uV VBAT=%u uV\n",
 		qg->ocv_uv, qg->vbat_uv);
