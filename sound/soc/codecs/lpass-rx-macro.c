@@ -3942,6 +3942,8 @@ static void rx_macro_remove(struct platform_device *pdev)
 {
 	struct rx_macro *rx = dev_get_drvdata(&pdev->dev);
 
+	pm_runtime_disable(&pdev->dev);
+
 	clk_disable_unprepare(rx->mclk);
 	clk_disable_unprepare(rx->npl);
 	clk_disable_unprepare(rx->fsgen);

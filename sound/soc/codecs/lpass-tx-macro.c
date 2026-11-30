@@ -2390,6 +2390,8 @@ static void tx_macro_remove(struct platform_device *pdev)
 {
 	struct tx_macro *tx = dev_get_drvdata(&pdev->dev);
 
+	pm_runtime_disable(&pdev->dev);
+
 	clk_disable_unprepare(tx->macro);
 	clk_disable_unprepare(tx->dcodec);
 	clk_disable_unprepare(tx->mclk);

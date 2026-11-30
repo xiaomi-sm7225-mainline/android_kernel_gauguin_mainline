@@ -1665,6 +1665,8 @@ static void va_macro_remove(struct platform_device *pdev)
 {
 	struct va_macro *va = dev_get_drvdata(&pdev->dev);
 
+	pm_runtime_disable(&pdev->dev);
+
 	if (va->has_npl_clk)
 		clk_disable_unprepare(va->npl);
 
