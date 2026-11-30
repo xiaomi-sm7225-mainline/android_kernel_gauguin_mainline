@@ -797,6 +797,7 @@ static DEFINE_SIMPLE_DEV_PM_OPS(qcom_qg_pm_ops,
 
 static const struct of_device_id qcom_qg_of_match[] = {
 	{ .compatible = "qcom,pm6150-qg" },
+	{ .compatible = "qcom,pm7250b-qg" },
 	{ .compatible = "qcom,pmi632-qg" },
 	{}
 };
