@@ -42,6 +42,37 @@
 		serial1 = &uart1;
 	};
 
+	audio-codec {
+		compatible = "qcom,wcd9375-codec", "qcom,wcd9370-codec";
+
+		pinctrl-0 = <&wcd_reset_n_active>;
+		pinctrl-names = "default";
+
+		reset-gpios = <&tlmm 83 GPIO_ACTIVE_LOW>;
+
+		/* Supplies and mic bias from the vendor device tree */
+		vdd-buck-supply = <&vreg_l14a>;
+		vdd-rxtx-supply = <&vreg_l11a>;
+		vdd-px-supply = <&vreg_l11a>;
+		vdd-mic-bias-supply = <&vreg_bob>;
+
+		qcom,micbias1-microvolt = <2750000>;
+		qcom,micbias2-microvolt = <2750000>;
+		qcom,micbias3-microvolt = <2750000>;
+		qcom,micbias4-microvolt = <2750000>;
+
+		/* Headset detection (MBHC) as the vendor machine driver (kona.c) */
+		qcom,mbhc-buttons-vthreshold-microvolt = <75000 260000 500000 500000
+							  500000 500000 500000 500000>;
+		qcom,mbhc-headset-vthreshold-microvolt = <1700000>;
+		qcom,mbhc-headphone-vthreshold-microvolt = <75000>;
+
+		qcom,rx-device = <&wcd937x_rx>;
+		qcom,tx-device = <&wcd937x_tx>;
+
+		#sound-dai-cells = <1>;
+	};
+
 	chosen {
 		#address-cells = <2>;
 		#size-cells = <2>;
@@ -642,6 +673,41 @@
 	};
 };
 
+&swr1 {
+	status = "okay";
+
+	wcd937x_rx: codec@0,4 {
+		compatible = "sdw20217010a00";
+		reg = <0 4>;
+
+		/* WCD9375 RX ports 1-5 (HPH, CLSH, COMP, LO, DSD) <=> SWR1 ports 1-5 */
+		qcom,rx-port-mapping = <1 2 3 4 5>;
+	};
+};
+
+&swr2 {
+	status = "okay";
+
+	wcd937x_tx: codec@0,3 {
+		compatible = "sdw20217010a00";
+		reg = <0 3>;
+
+		/*
+		 * As the vendor device tree: WCD9375 TX port 1 (ADC1) <=> SWR2
+		 * port 2, port 2 (ADC2, ADC3) <=> port 3, port 3 (DMIC0, DMIC1,
+		 * MBHC) <=> port 4, port 4 (DMIC2-5) <=> port 5.
+		 */
+		qcom,tx-port-mapping = <2 3 4 5>;
+
+		/*
+		 * Channels within the master ports, in the order adc1, adc2,
+		 * adc3, dmic0, dmic1, mbhc, dmic2, dmic3, dmic4, dmic5, dmic6,
+		 * dmic7.
+		 */
+		qcom,tx-channel-mapping = /bits/ 8 <1 1 2 1 2 3 1 2 3 4 3 4>;
+	};
+};
+
 &tlmm {
 	gpio-reserved-ranges = <13 4>, <45 2>, <56 2>;
 
@@ -665,6 +731,13 @@
 		pins = "gpio60", "gpio72", "gpio73", "gpio74";
 		function = "mi2s_2";
 		drive-strength = <8>;
+		bias-disable;
+	};
+
+	wcd_reset_n_active: wcd-reset-n-active-state {
+		pins = "gpio83";
+		function = "gpio";
+		drive-strength = <16>;
 		bias-disable;
 	};
 
