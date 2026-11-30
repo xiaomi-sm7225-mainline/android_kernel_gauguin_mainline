@@ -499,10 +499,25 @@ static int qg_get_property(struct power_supply *psy,
 		ret = power_supply_am_i_supplied(psy);
 		if (ret < 0 && ret != -ENODEV)
 			return ret;
-		if (ret > 0)
-			val->intval = POWER_SUPPLY_STATUS_CHARGING;
-		else
+		if (ret <= 0) {
 			val->intval = POWER_SUPPLY_STATUS_DISCHARGING;
+			return 0;
+		}
+		/*
+		 * Being supplied does not mean charging: the charger may be
+		 * done, limited below the system load or disabled. Use the
+		 * battery state to tell.
+		 */
+		{
+			int capacity, ibat_ua;
+
+			if (!qg_get_capacity(qg, &capacity) && capacity >= 100)
+				val->intval = POWER_SUPPLY_STATUS_FULL;
+			else if (!qg_read_ibat(qg, &ibat_ua) && ibat_ua > 0)
+				val->intval = POWER_SUPPLY_STATUS_CHARGING;
+			else
+				val->intval = POWER_SUPPLY_STATUS_NOT_CHARGING;
+		}
 		return 0;
 
 	case POWER_SUPPLY_PROP_HEALTH:
