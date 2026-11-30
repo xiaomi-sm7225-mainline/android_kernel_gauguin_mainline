@@ -2980,7 +2980,6 @@ static struct platform_driver wcd937x_codec_driver = {
 	.driver = {
 		.name = "wcd937x_codec",
 		.of_match_table = of_match_ptr(wcd937x_of_match),
-		.suppress_bind_attrs = true,
 	},
 };
 
