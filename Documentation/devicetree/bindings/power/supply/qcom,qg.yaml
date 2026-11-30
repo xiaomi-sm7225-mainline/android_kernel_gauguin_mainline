@@ -24,12 +24,14 @@ properties:
   compatible:
     enum:
       - qcom,pm6150-qg
+      - qcom,pm7250b-qg
       - qcom,pmi632-qg
 
   reg:
     maxItems: 1
 
   interrupts:
+    minItems: 5
     items:
       - description: Battery missing interrupt
       - description: Battery voltage low interrupt
@@ -40,6 +42,7 @@ properties:
       - description: QG event interrupt
 
   interrupt-names:
+    minItems: 5
     items:
       - const: batt-missing
       - const: vbat-low
