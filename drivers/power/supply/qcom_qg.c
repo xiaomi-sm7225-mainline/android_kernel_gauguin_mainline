@@ -637,13 +637,6 @@ static int qg_get_optional_irq(struct qcom_qg *qg, struct platform_device *pdev,
 	return 0;
 }
 
-static void qg_batt_info_cleanup(void *data)
-{
-	struct qcom_qg *qg = data;
-
-	power_supply_put_battery_info(qg->psy, qg->batt_info);
-}
-
 static int qcom_qg_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -720,13 +713,10 @@ static int qcom_qg_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, PTR_ERR(qg->psy),
 				     "Failed to register power supply");
 
+	/* Allocated on the power supply device, freed together with it */
 	ret = power_supply_get_battery_info(qg->psy, &qg->batt_info);
 	if (ret)
 		return dev_err_probe(dev, ret, "Failed to get battery info");
-
-	ret = devm_add_action_or_reset(dev, qg_batt_info_cleanup, qg);
-	if (ret)
-		return ret;
 
 	ret = qg_get_optional_irq(qg, pdev, "fifo-done", qg_fifo_done_irq);
 	if (ret && ret != -ENXIO)
