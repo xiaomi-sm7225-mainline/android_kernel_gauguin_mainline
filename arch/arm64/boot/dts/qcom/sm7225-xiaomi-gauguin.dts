@@ -776,6 +776,15 @@
 	};
 };
 
+/* Not used: storage encryption uses the UFS inline crypto engine */
+&crypto {
+	status = "disabled";
+};
+
+&cryptobam {
+	status = "disabled";
+};
+
 &gpi_dma0 {
 	status = "okay";
 };
