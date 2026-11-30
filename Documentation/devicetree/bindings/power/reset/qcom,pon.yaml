@@ -50,6 +50,13 @@ properties:
     type: object
     $ref: /schemas/watchdog/qcom,pm8916-wdt.yaml
 
+  qcom,warm-reset:
+    type: boolean
+    description:
+      Configure a warm reset (memory contents retained) as the PMIC action
+      when PS_HOLD is deasserted, and a shutdown only for power off. Only
+      supported on GEN2 PON (qcom,pm8998-pon, qcom,pmk8350-pon).
+
 required:
   - compatible
   - reg
