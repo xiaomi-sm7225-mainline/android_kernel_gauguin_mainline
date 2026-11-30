@@ -583,6 +583,10 @@
 	reg = <0x0 0xc0000000 0x0 0x7b00000>;
 };
 
+&rxmacro {
+	status = "okay";
+};
+
 &sound {
 	compatible = "xiaomi,gauguin-sndcard";
 	model = "Xiaomi Mi 10T Lite";
@@ -726,6 +730,10 @@
 	};
 };
 
+&txmacro {
+	status = "okay";
+};
+
 &uart1 {
 	/delete-property/ interrupts;
 	interrupts-extended = <&intc GIC_SPI 602 IRQ_TYPE_LEVEL_HIGH>,
@@ -803,6 +811,10 @@
 	vdda-pll-supply = <&vreg_l2a>;
 	vdda-phy-dpdm-supply = <&vreg_l3a>;
 
+	status = "okay";
+};
+
+&vamacro {
 	status = "okay";
 };
 
