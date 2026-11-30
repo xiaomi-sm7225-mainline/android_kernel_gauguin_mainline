@@ -10,6 +10,7 @@
 #include <acpi/acpi_bus.h>
 #include <linux/delay.h>
 #include <linux/err.h>
+#include <linux/firmware.h>
 #include <linux/init.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
@@ -210,6 +211,97 @@ static int cs35l41_dsp_preload_ev(struct snd_soc_dapm_widget *w,
 	}
 }
 
+#define CS35L41_CSPL_ALG_ID		0xcd
+#define CS35L41_CSPL_CMD_UPDATE_PARAM	8
+#define CS35L41_CSPL_DELTA_MAX		256
+
+static int cs35l41_cspl_write(struct cs35l41_private *cs35l41, const char *name,
+			      void *buf, size_t len)
+{
+	static const int types[] = {
+		WMFW_ADSP2_XM, WMFW_ADSP2_YM, WMFW_ADSP2_ZM,
+		WMFW_HALO_XM_PACKED, WMFW_HALO_YM_PACKED,
+	};
+	int i, ret = -ENOENT;
+
+	for (i = 0; i < ARRAY_SIZE(types) && ret == -ENOENT; i++)
+		ret = wm_adsp_write_ctl(&cs35l41->dsp, name, types[i],
+					CS35L41_CSPL_ALG_ID, buf, len);
+	return ret;
+}
+
+/*
+ * Apply a CSPL parameter update ("delta") on top of the loaded tuning, as the
+ * vendor driver does for its use cases. The file is a comma separated list of
+ * integers whose first value is the number of values; it is written to
+ * CSPL_UPDATE_PARAMS_CONFIG and applied with the UPDATE_PARAM command. These
+ * are firmware-private controls, not exposed to user space.
+ *
+ * File: cirrus/<part>-<dsp>-spk-prot-<system>-<prefix>-delta.txt
+ */
+static void cs35l41_apply_cspl_delta(struct cs35l41_private *cs35l41)
+{
+	const char *prefix = cs35l41->dsp.component->name_prefix;
+	const struct firmware *fw;
+	__be32 *buf = NULL, cmd;
+	char *name, *text, *tok, *cur;
+	int n = 0, count = 0, ret;
+	s32 val;
+
+	if (!cs35l41->dsp.system_name || !prefix)
+		return;
+
+	name = kasprintf(GFP_KERNEL, "cirrus/cs35l41-dsp1-spk-prot-%s-%s-delta.txt",
+			 cs35l41->dsp.system_name, prefix);
+	if (!name)
+		return;
+
+	ret = firmware_request_nowarn(&fw, name, cs35l41->dev);
+	if (ret)
+		goto out_name;
+
+	text = kmemdup_nul(fw->data, fw->size, GFP_KERNEL);
+	buf = kcalloc(CS35L41_CSPL_DELTA_MAX, sizeof(*buf), GFP_KERNEL);
+	if (!text || !buf)
+		goto out_free;
+
+	cur = text;
+	while ((tok = strsep(&cur, ",")) != NULL) {
+		tok = strim(tok);
+		if (!*tok)
+			continue;
+		if (kstrtos32(tok, 10, &val) || n >= CS35L41_CSPL_DELTA_MAX) {
+			dev_err(cs35l41->dev, "%s: invalid content\n", name);
+			goto out_free;
+		}
+		if (n == 0)
+			count = val;
+		buf[n++] = cpu_to_be32(val);
+	}
+	if (count != n) {
+		dev_err(cs35l41->dev, "%s: %d values, header says %d\n", name, n, count);
+		goto out_free;
+	}
+
+	ret = cs35l41_cspl_write(cs35l41, "CSPL_UPDATE_PARAMS_CONFIG", buf,
+				 n * sizeof(*buf));
+	if (!ret) {
+		cmd = cpu_to_be32(CS35L41_CSPL_CMD_UPDATE_PARAM);
+		ret = cs35l41_cspl_write(cs35l41, "CSPL_COMMAND", &cmd, sizeof(cmd));
+	}
+	if (ret)
+		dev_err(cs35l41->dev, "%s: failed to apply: %d\n", name, ret);
+	else
+		dev_dbg(cs35l41->dev, "applied %s (%d values)\n", name, n);
+
+out_free:
+	kfree(buf);
+	kfree(text);
+	release_firmware(fw);
+out_name:
+	kfree(name);
+}
+
 static int cs35l41_dsp_audio_ev(struct snd_soc_dapm_widget *w,
 				struct snd_kcontrol *kcontrol, int event)
 {
@@ -220,8 +312,12 @@ static int cs35l41_dsp_audio_ev(struct snd_soc_dapm_widget *w,
 
 	switch (event) {
 	case SND_SOC_DAPM_POST_PMU:
-		if (!cs35l41->dsp.cs_dsp.running)
-			return wm_adsp_event(w, kcontrol, event);
+		if (!cs35l41->dsp.cs_dsp.running) {
+			ret = wm_adsp_event(w, kcontrol, event);
+			if (!ret)
+				cs35l41_apply_cspl_delta(cs35l41);
+			return ret;
+		}
 
 		ret = regmap_read(cs35l41->regmap, CS35L41_DSP_MBOX_2, &fw_status);
 		if (ret < 0) {
@@ -240,8 +336,11 @@ static int cs35l41_dsp_audio_ev(struct snd_soc_dapm_widget *w,
 			return -EINVAL;
 		}
 
-		return cs35l41_set_cspl_mbox_cmd(cs35l41->dev, cs35l41->regmap,
-						 CSPL_MBOX_CMD_RESUME);
+		ret = cs35l41_set_cspl_mbox_cmd(cs35l41->dev, cs35l41->regmap,
+						CSPL_MBOX_CMD_RESUME);
+		if (!ret)
+			cs35l41_apply_cspl_delta(cs35l41);
+		return ret;
 	case SND_SOC_DAPM_PRE_PMD:
 		return cs35l41_set_cspl_mbox_cmd(cs35l41->dev, cs35l41->regmap,
 						 CSPL_MBOX_CMD_PAUSE);
