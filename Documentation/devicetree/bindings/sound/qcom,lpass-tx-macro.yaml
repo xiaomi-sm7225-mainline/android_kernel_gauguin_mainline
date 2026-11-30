@@ -20,6 +20,9 @@ properties:
           - qcom,sm8550-lpass-tx-macro
           - qcom,sc8280xp-lpass-tx-macro
       - items:
+          - const: qcom,sm6350-lpass-tx-macro
+          - const: qcom,sm8250-lpass-tx-macro
+      - items:
           - enum:
               - qcom,sm8650-lpass-tx-macro
               - qcom,sm8750-lpass-tx-macro
