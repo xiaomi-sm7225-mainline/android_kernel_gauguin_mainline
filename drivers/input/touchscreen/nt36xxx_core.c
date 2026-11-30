@@ -874,15 +874,12 @@ static int _nt36xxx_boot_prepare_firmware(struct nt36xxx_ts *ts) {
 	 *
 	 */
 	ts->fw_entry.data = data = kmemdup(fw_entry->data, fw_entry->size, GFP_KERNEL | GFP_DMA);
-
+	ts->fw_entry.size = fw_entry->size;
 	release_firmware(fw_entry);
 	if (!ts->fw_entry.data) {
 		dev_err(ts->dev, "memdup fw_data fail\n");
 		return -ENOMEM;
 	}
-	ts->fw_entry.size = fw_entry->size;
-
-	WARN_ON(ts->fw_entry.data[0] != fw_entry->data[0]);
 
 	for (i = (ts->fw_entry.size / 4096); i > 0; i--) {
 		if (strncmp(&ts->fw_entry.data[i * 4096 - 3], "NVT", 3) == 0) {
