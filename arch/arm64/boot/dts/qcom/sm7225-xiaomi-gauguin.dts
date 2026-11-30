@@ -963,6 +963,10 @@
 	status = "okay";
 };
 
+&pmk8350_rtc {
+	status = "okay";
+};
+
 &q6afedai {
 	dai@14 {
 		reg = <TERTIARY_MI2S_RX>;
