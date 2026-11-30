@@ -400,6 +400,9 @@
 };
 
 &i2c7 {
+	/* 400 kHz as downstream; DSP firmware is written in ~20 KiB blocks */
+	clock-frequency = <400000>;
+
 	status = "okay";
 
 	/* Loudspeaker (bottom), right channel on the tertiary MI2S downstream */
@@ -418,6 +421,7 @@
 		cirrus,asp-sdout-hiz = <1>;
 		cirrus,gpio2-src-select = <4>;
 		cirrus,gpio2-output-enable;
+		cirrus,subsystem-id = "gauguin";
 		sound-name-prefix = "SPK";
 		#sound-dai-cells = <1>;
 	};
@@ -440,6 +444,7 @@
 		cirrus,asp-sdout-hiz = <1>;
 		cirrus,gpio2-src-select = <4>;
 		cirrus,gpio2-output-enable;
+		cirrus,subsystem-id = "gauguin";
 		sound-name-prefix = "RCV";
 		#sound-dai-cells = <1>;
 	};
