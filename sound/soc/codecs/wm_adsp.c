@@ -1124,6 +1124,7 @@ EXPORT_SYMBOL_GPL(wm_adsp_event);
 
 int wm_adsp2_component_probe(struct wm_adsp *dsp, struct snd_soc_component *component)
 {
+	struct cs_dsp_coeff_ctl *cs_ctl;
 	char preload[32];
 
 	if (!dsp->cs_dsp.no_core_startstop) {
@@ -1135,6 +1136,21 @@ int wm_adsp2_component_probe(struct wm_adsp *dsp, struct snd_soc_component *comp
 
 	dsp->component = component;
 
+	/*
+	 * The component can be probed again (e.g. when the card is created
+	 * again after the audio DSP restarted). The cs_dsp controls of a
+	 * firmware that is already loaded survive that, but their ALSA
+	 * controls went away with the old card: add them again.
+	 */
+	mutex_lock(&dsp->cs_dsp.pwr_lock);
+	list_for_each_entry(cs_ctl, &dsp->cs_dsp.ctl_list, list) {
+		struct wm_coeff_ctl *ctl = cs_ctl->priv;
+
+		if (ctl)
+			schedule_work(&ctl->work);
+	}
+	mutex_unlock(&dsp->cs_dsp.pwr_lock);
+
 	return 0;
 }
 EXPORT_SYMBOL_GPL(wm_adsp2_component_probe);
@@ -1142,6 +1158,9 @@ EXPORT_SYMBOL_GPL(wm_adsp2_component_probe);
 int wm_adsp2_component_remove(struct wm_adsp *dsp, struct snd_soc_component *component)
 {
 	cs_dsp_cleanup_debugfs(&dsp->cs_dsp);
+
+	/* The preload pin is disabled again when the component is probed */
+	dsp->preloaded = 0;
 
 	return 0;
 }
