@@ -1648,9 +1648,22 @@ err_init:
 static void qcom_swrm_remove(struct platform_device *pdev)
 {
 	struct qcom_swrm_ctrl *ctrl = dev_get_drvdata(&pdev->dev);
+	bool suspended;
+
+	/*
+	 * Runtime PM must not stay enabled for the next probe: adding the bus
+	 * master there would resume the controller before the bus is set up.
+	 */
+	pm_runtime_disable(&pdev->dev);
+	pm_runtime_dont_use_autosuspend(&pdev->dev);
+	suspended = pm_runtime_status_suspended(&pdev->dev);
 
 	sdw_bus_master_delete(&ctrl->bus);
-	clk_disable_unprepare(ctrl->hclk);
+
+	/* Runtime suspend already turned the clock off */
+	if (!suspended)
+		clk_disable_unprepare(ctrl->hclk);
+	pm_runtime_set_suspended(&pdev->dev);
 }
 
 static int __maybe_unused swrm_runtime_resume(struct device *dev)
