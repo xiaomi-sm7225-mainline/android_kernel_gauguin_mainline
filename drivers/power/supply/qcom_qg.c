@@ -327,8 +327,9 @@ static int qg_get_capacity(struct qcom_qg *qg, int *capacity)
 	if (ret)
 		temp_decidegc = 250; /* default 25.0 degC */
 
+	/* The OCV tables are indexed in degrees Celsius */
 	cap = power_supply_batinfo_ocv2cap(qg->batt_info, qg->ocv_uv,
-					   temp_decidegc);
+					   DIV_ROUND_CLOSEST(temp_decidegc, 10));
 	if (cap < 0)
 		return cap;
 
@@ -387,24 +388,25 @@ static int qg_get_health(struct qcom_qg *qg, int *health)
 			return ret;
 
 		if (!ret) {
-			/* Unset thresholds stay 0; 0 degC is a valid reading. */
-			if (info->temp_alert_max > 0 &&
-			    temp_decidegc >= info->temp_alert_max) {
+			/*
+			 * The limits are in degrees Celsius; unset ones are
+			 * INT_MIN/INT_MAX and never match.
+			 */
+			int temp = DIV_ROUND_CLOSEST(temp_decidegc, 10);
+
+			if (temp >= info->temp_alert_max) {
 				*health = POWER_SUPPLY_HEALTH_HOT;
 				return 0;
 			}
-			if (info->temp_alert_min > 0 &&
-			    temp_decidegc <= info->temp_alert_min) {
+			if (temp <= info->temp_alert_min) {
 				*health = POWER_SUPPLY_HEALTH_COLD;
 				return 0;
 			}
-			if (info->temp_max > 0 &&
-			    temp_decidegc >= info->temp_max) {
+			if (temp >= info->temp_max) {
 				*health = POWER_SUPPLY_HEALTH_WARM;
 				return 0;
 			}
-			if (info->temp_min > 0 &&
-			    temp_decidegc <= info->temp_min) {
+			if (temp <= info->temp_min) {
 				*health = POWER_SUPPLY_HEALTH_COOL;
 				return 0;
 			}
@@ -413,10 +415,13 @@ static int qg_get_health(struct qcom_qg *qg, int *health)
 
 	*health = POWER_SUPPLY_HEALTH_GOOD;
 
+	/* Unset design voltages are -EINVAL */
 	if (info && qg->vbat_uv) {
-		if (qg->vbat_uv < info->voltage_min_design_uv)
+		if (info->voltage_min_design_uv > 0 &&
+		    qg->vbat_uv < info->voltage_min_design_uv)
 			*health = POWER_SUPPLY_HEALTH_DEAD;
-		else if (qg->vbat_uv > info->voltage_max_design_uv)
+		else if (info->voltage_max_design_uv > 0 &&
+			 qg->vbat_uv > info->voltage_max_design_uv)
 			*health = POWER_SUPPLY_HEALTH_OVERVOLTAGE;
 	}
 
@@ -538,13 +543,13 @@ static int qg_get_property(struct power_supply *psy,
 		return 0;
 
 	case POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN:
-		if (!qg->batt_info)
+		if (!qg->batt_info || qg->batt_info->voltage_max_design_uv < 0)
 			return -ENODATA;
 		val->intval = qg->batt_info->voltage_max_design_uv;
 		return 0;
 
 	case POWER_SUPPLY_PROP_VOLTAGE_MIN_DESIGN:
-		if (!qg->batt_info)
+		if (!qg->batt_info || qg->batt_info->voltage_min_design_uv < 0)
 			return -ENODATA;
 		val->intval = qg->batt_info->voltage_min_design_uv;
 		return 0;
