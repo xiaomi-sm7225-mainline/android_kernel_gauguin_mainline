@@ -579,6 +579,9 @@ static int qg_get_property(struct power_supply *psy,
 		ret = qg_read16(qg, QG_S2_NORMAL_AVG_V, &raw);
 		if (ret)
 			return ret;
+		/* Not written yet (e.g. right after boot) */
+		if (raw == QG_FIFO_RESET_VAL)
+			return -ENODATA;
 		val->intval = qg_raw_to_uv(raw);
 		return 0;
 	}
@@ -591,6 +594,8 @@ static int qg_get_property(struct power_supply *psy,
 		ret = qg_read16(qg, QG_S2_NORMAL_AVG_I, &raw);
 		if (ret)
 			return ret;
+		if (raw == QG_FIFO_RESET_VAL)
+			return -ENODATA;
 		val->intval = qg_raw_to_ua(qg, (s16)raw);
 		return 0;
 	}
