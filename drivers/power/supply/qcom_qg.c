@@ -652,7 +652,7 @@ static int qcom_qg_probe(struct platform_device *pdev)
 	unsigned int perph_type, perph_subtype;
 	int ret;
 
-	qg = devm_kzalloc_obj(dev, struct qcom_qg);
+	qg = devm_kzalloc(dev, sizeof(*qg), GFP_KERNEL);
 	if (!qg)
 		return -ENOMEM;
 
