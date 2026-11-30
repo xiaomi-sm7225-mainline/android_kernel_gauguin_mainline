@@ -8,8 +8,6 @@
 #include <linux/platform_device.h>
 #include <linux/pm_domain.h>
 #include <linux/pm_runtime.h>
-#include <linux/device.h>
-#include <linux/of_platform.h>
 
 #include "lpass-macro-common.h"
 
@@ -93,50 +91,3 @@ EXPORT_SYMBOL_GPL(lpass_macro_get_codec_version);
 
 MODULE_DESCRIPTION("Common macro driver");
 MODULE_LICENSE("GPL");
-
-/**
- * lpass_macro_link_clk_providers() - make the macro depend on its clock providers
- * @dev: macro device
- *
- * The macro clocks are provided by the DSP (q6afe clock controller), whose
- * device is created and removed together with the DSP services. Device links
- * inferred from the device tree at boot may only point to an ancestor of the
- * provider (e.g. the remoteproc), so the macro stays bound when the provider
- * goes away on a DSP restart and keeps using clocks that no longer exist.
- *
- * Link the macro to the provider devices themselves, so it is unbound (and
- * with it everything that depends on it) before its clocks go away. Providers
- * the macro is already linked to are left alone.
- */
-void lpass_macro_link_clk_providers(struct device *dev)
-{
-	struct of_phandle_args args;
-	struct device_link *link;
-	struct platform_device *pdev;
-	int i;
-
-	for (i = 0; !of_parse_phandle_with_args(dev->of_node, "clocks",
-						"#clock-cells", i, &args); i++) {
-		bool linked = false;
-
-		pdev = of_find_device_by_node(args.np);
-		of_node_put(args.np);
-		if (!pdev)
-			continue;
-
-		list_for_each_entry(link, &dev->links.suppliers, c_node) {
-			if (link->supplier == &pdev->dev) {
-				linked = true;
-				break;
-			}
-		}
-
-		if (!linked && &pdev->dev != dev &&
-		    !device_link_add(dev, &pdev->dev, DL_FLAG_AUTOREMOVE_CONSUMER))
-			dev_warn(dev, "failed to link to clock provider %s\n",
-				 dev_name(&pdev->dev));
-
-		put_device(&pdev->dev);
-	}
-}
-EXPORT_SYMBOL_GPL(lpass_macro_link_clk_providers);
