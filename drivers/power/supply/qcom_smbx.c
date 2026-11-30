@@ -488,7 +488,7 @@ static void smb_status_change_work(struct work_struct *work)
 		current_ua = CDP_CURRENT_UA;
 		break;
 	case POWER_SUPPLY_USB_TYPE_DCP:
-		current_ua = chip->batt_info->constant_charge_current_max_ua;
+		current_ua = DCP_CURRENT_UA;
 		break;
 	case POWER_SUPPLY_USB_TYPE_SDP:
 	default:
@@ -936,9 +936,14 @@ struct smb_match_data pm7250b_match_data = {
 
 static int smb_set_float_voltage(struct smb_chip *chip)
 {
-	int fv_uv = chip->batt_info->voltage_max_design_uv;
+	struct power_supply_battery_info *info = chip->batt_info;
+	int fv_uv = info->constant_charge_voltage_max_uv;
 	unsigned int raw;
 
+	/* Charge to the constant charge voltage, never above the design max */
+	if (fv_uv <= 0 ||
+	    (info->voltage_max_design_uv > 0 && fv_uv > info->voltage_max_design_uv))
+		fv_uv = info->voltage_max_design_uv;
 	if (fv_uv <= 0)
 		return -EINVAL;
 
@@ -1004,7 +1009,7 @@ static int smb_probe(struct platform_device *pdev)
 	struct power_supply_desc *desc;
 	struct smb_chip *chip;
 	const struct smb_match_data *match_data;
-	int rc, irq;
+	int rc, irq, fcc_ua;
 
 	chip = devm_kzalloc(&pdev->dev, sizeof(*chip), GFP_KERNEL);
 	if (!chip)
@@ -1067,8 +1072,6 @@ static int smb_probe(struct platform_device *pdev)
 	if (rc)
 		return dev_err_probe(chip->dev, rc,
 				     "Failed to get battery info\n");
-	if (chip->batt_info->constant_charge_current_max_ua == -EINVAL)
-		chip->batt_info->constant_charge_current_max_ua = DCP_CURRENT_UA;
 
 	rc = devm_delayed_work_autocancel(chip->dev, &chip->status_change_work,
 					  smb_status_change_work);
@@ -1113,8 +1116,14 @@ static int smb_probe(struct platform_device *pdev)
 	 * would expect this to be changed dynamically based on temperature
 	 * reporting.
 	 */
+	fcc_ua = chip->batt_info->constant_charge_current_max_ua;
+	if (fcc_ua <= 0)
+		fcc_ua = 1950000;
+	fcc_ua = min(fcc_ua, (int)(FAST_CHARGE_CURRENT_SETTING_MASK *
+				   smb_current_step(chip)));
+	dev_info(chip->dev, "fast charge current %d uA\n", fcc_ua);
 	rc = regmap_write(chip->regmap, chip->base + FAST_CHARGE_CURRENT_CFG,
-			  1950000 / smb_current_step(chip));
+			  fcc_ua / smb_current_step(chip));
 	if (rc < 0)
 		return dev_err_probe(chip->dev, rc,
 				     "Couldn't write fast charge current cfg");
