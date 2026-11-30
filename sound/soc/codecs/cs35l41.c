@@ -1291,6 +1291,9 @@ int cs35l41_probe(struct cs35l41_private *cs35l41, const struct cs35l41_hw_cfg *
 		goto err;
 	}
 
+	/* The low-voltage variant does not support hibernation */
+	cs35l41->no_hibernate = regid == CS35L41LV_CHIP_ID;
+
 	cs35l41_test_key_unlock(cs35l41->dev, cs35l41->regmap);
 
 	ret = cs35l41_register_errata_patch(cs35l41->dev, cs35l41->regmap, reg_revid);
@@ -1401,7 +1404,8 @@ static int cs35l41_runtime_suspend(struct device *dev)
 
 	dev_dbg(cs35l41->dev, "Runtime suspend\n");
 
-	if (!cs35l41->dsp.preloaded || !cs35l41->dsp.cs_dsp.running)
+	if (!cs35l41->dsp.preloaded || !cs35l41->dsp.cs_dsp.running ||
+	    cs35l41->no_hibernate)
 		return 0;
 
 	cs35l41_enter_hibernate(dev, cs35l41->regmap, cs35l41->hw_cfg.bst_type);
@@ -1419,7 +1423,8 @@ static int cs35l41_runtime_resume(struct device *dev)
 
 	dev_dbg(cs35l41->dev, "Runtime resume\n");
 
-	if (!cs35l41->dsp.preloaded || !cs35l41->dsp.cs_dsp.running)
+	if (!cs35l41->dsp.preloaded || !cs35l41->dsp.cs_dsp.running ||
+	    cs35l41->no_hibernate)
 		return 0;
 
 	regcache_cache_only(cs35l41->regmap, false);
