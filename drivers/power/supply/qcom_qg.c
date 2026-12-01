@@ -56,6 +56,10 @@
 #define QG_DATA_CTL2			0x42
 #define  QG_DATA_CTL2_BURST_AVG_HOLD	BIT(0)
 
+/* S2 (normal) measurement: each FIFO entry averages 2^(n+1) samples */
+#define QG_S2_NORMAL_MEAS_CTL2		0x51
+#define  QG_S2_NUM_OF_ACCUM		GENMASK(2, 0)
+
 /* OCV data registers (16-bit little-endian) */
 #define QG_S7_PON_OCV_V		0x70
 #define QG_S3_GOOD_OCV_V		0x74
@@ -63,6 +67,10 @@
 /* S2 (normal-mode) running-average data registers */
 #define QG_S2_NORMAL_AVG_V		0x80
 #define QG_S2_NORMAL_AVG_I		0x82
+
+/* Running accumulator of the FIFO entry being built (24-bit sums) */
+#define QG_I_ACCUM_RT			0x8B
+#define QG_ACCUM_CNT_RT			0x8E
 
 /* FIFO data registers */
 #define QG_V_FIFO0			0x90
@@ -100,6 +108,7 @@ struct qcom_qg {
 	struct nvmem_device *sdam;
 
 	struct mutex lock; /* protects the FIFO/burst hold register sequences */
+	int fifo_done_irq;
 
 	/* Current ADC resolution: depends on the range (5 A or 10 A) */
 	unsigned int ibat_lsb_na;
@@ -296,6 +305,90 @@ static int qg_read_fifo_vbat(struct qcom_qg *qg)
 
 	if (valid)
 		qg->vbat_uv = div_u64(vbat_sum, valid);
+
+release:
+	qg_master_hold(qg, false);
+	return ret;
+}
+
+/* Restart the FIFO and the accumulator: they then hold new samples only */
+static int qg_fifo_restart(struct qcom_qg *qg)
+{
+	int ret;
+
+	guard(mutex)(&qg->lock);
+
+	ret = qg_master_hold(qg, true);
+	if (ret)
+		return ret;
+
+	return qg_master_hold(qg, false);
+}
+
+/*
+ * Average battery current over the samples taken since the FIFO was last
+ * restarted. The QG keeps sampling while the SoC is suspended, so this is
+ * the current drawn while asleep. Restarts the FIFO.
+ */
+static int qg_read_fifo_ibat(struct qcom_qg *qg, int *ibat_ua,
+			     unsigned int *nsamples)
+{
+	unsigned int count_reg, ctl2, acc_cnt, fifo_count, per_entry;
+	s64 sum = 0;
+	u8 acc[3];
+	u16 raw;
+	int ret, i;
+
+	guard(mutex)(&qg->lock);
+
+	ret = qg_master_hold(qg, true);
+	if (ret)
+		return ret;
+
+	ret = regmap_read(qg->regmap, qg->base + QG_STATUS3, &count_reg);
+	if (ret)
+		goto release;
+
+	ret = regmap_read(qg->regmap, qg->base + QG_S2_NORMAL_MEAS_CTL2, &ctl2);
+	if (ret)
+		goto release;
+
+	ret = regmap_read(qg->regmap, qg->base + QG_ACCUM_CNT_RT, &acc_cnt);
+	if (ret)
+		goto release;
+
+	ret = regmap_bulk_read(qg->regmap, qg->base + QG_I_ACCUM_RT, acc,
+			       sizeof(acc));
+	if (ret)
+		goto release;
+
+	per_entry = 2 << FIELD_GET(QG_S2_NUM_OF_ACCUM, ctl2);
+	fifo_count = min_t(unsigned int,
+			   FIELD_GET(QG_STATUS3_FIFO_RT_COUNT, count_reg),
+			   QG_MAX_FIFO_LENGTH);
+
+	*nsamples = 0;
+	for (i = 0; i < fifo_count; i++) {
+		ret = qg_read16(qg, QG_I_FIFO0 + i * 2, &raw);
+		if (ret)
+			goto release;
+
+		if (raw == QG_FIFO_RESET_VAL)
+			continue;
+
+		sum += (s64)(s16)raw * per_entry;
+		*nsamples += per_entry;
+	}
+
+	if (acc_cnt) {
+		sum += sign_extend32(acc[0] | acc[1] << 8 | acc[2] << 16, 23);
+		*nsamples += acc_cnt;
+	}
+
+	if (*nsamples)
+		*ibat_ua = qg_raw_to_ua(qg, div_s64(sum, *nsamples));
+	else
+		ret = -ENODATA;
 
 release:
 	qg_master_hold(qg, false);
@@ -752,7 +845,7 @@ static int qg_get_optional_irq(struct qcom_qg *qg, struct platform_device *pdev,
 		return dev_err_probe(qg->dev, ret,
 				     "Failed to request %s IRQ", name);
 
-	return 0;
+	return irq;
 }
 
 static int qcom_qg_probe(struct platform_device *pdev)
@@ -849,16 +942,17 @@ static int qcom_qg_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, ret, "Failed to get battery info");
 
 	ret = qg_get_optional_irq(qg, pdev, "fifo-done", qg_fifo_done_irq);
-	if (ret && ret != -ENXIO)
+	if (ret < 0 && ret != -ENXIO)
 		return ret;
+	qg->fifo_done_irq = max(ret, 0);
 
 	ret = qg_get_optional_irq(qg, pdev, "good-ocv", qg_good_ocv_irq);
-	if (ret && ret != -ENXIO)
+	if (ret < 0 && ret != -ENXIO)
 		return ret;
 
 	ret = qg_get_optional_irq(qg, pdev, "batt-missing",
 				  qg_batt_missing_irq);
-	if (ret && ret != -ENXIO)
+	if (ret < 0 && ret != -ENXIO)
 		return ret;
 
 	platform_set_drvdata(pdev, qg);
@@ -888,12 +982,19 @@ static int qcom_qg_suspend(struct device *dev)
 
 	/*
 	 * Count up to now and stop: the awake current must not be applied
-	 * to the time asleep. The (small) sleep current is not counted; a
-	 * good OCV measured while asleep re-anchors the capacity anyway.
+	 * to the time asleep. The sleep current is taken from the samples
+	 * the QG collects while suspended, so restart the FIFO here and keep
+	 * the FIFO-done handler from restarting it before resume reads it.
 	 */
 	cancel_delayed_work_sync(&qg->cc_work);
 	qg_cc_work(&qg->cc_work.work);
 	cancel_delayed_work_sync(&qg->cc_work);
+
+	if (qg->fifo_done_irq)
+		disable_irq(qg->fifo_done_irq);
+
+	if (qg_fifo_restart(qg))
+		dev_warn(qg->dev, "Failed to restart the FIFO\n");
 
 	return 0;
 }
@@ -901,15 +1002,34 @@ static int qcom_qg_suspend(struct device *dev)
 static int qcom_qg_resume(struct device *dev)
 {
 	struct qcom_qg *qg = dev_get_drvdata(dev);
+	unsigned int nsamples = 0;
+	int ibat_ua = 0, ret;
+	s64 slept_ms;
+
+	/* Add the charge drawn while asleep */
+	ret = qg_read_fifo_ibat(qg, &ibat_ua, &nsamples);
+
+	if (qg->fifo_done_irq)
+		enable_irq(qg->fifo_done_irq);
+
+	scoped_guard(mutex, &qg->cc_lock) {
+		ktime_t now = ktime_get_boottime();
+
+		slept_ms = ktime_ms_delta(now, qg->cc_last);
+		if (!ret && qg->batt_present)
+			qg->cc_uah += div_s64((s64)ibat_ua * slept_ms,
+					      MSEC_PER_SEC * 3600);
+		qg->cc_last = now;
+	}
+
+	dev_dbg(qg->dev, "Slept %lld ms, %u samples, ibat %d uA (%d)\n",
+		slept_ms, nsamples, ibat_ua, ret);
 
 	/*
 	 * After resume, the hardware may have measured a good OCV during
 	 * the sleep state. Check for it and update our cached value.
 	 * Also refresh the battery voltage.
 	 */
-	scoped_guard(mutex, &qg->cc_lock)
-		qg->cc_last = ktime_get_boottime();
-
 	scoped_guard(mutex, &qg->lock)
 		qg_update_ocv(qg);
 
