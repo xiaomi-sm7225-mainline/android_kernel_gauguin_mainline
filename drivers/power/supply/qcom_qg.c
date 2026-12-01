@@ -96,6 +96,14 @@
 /* Charge counting between OCV measurements: battery current sample period */
 #define QG_CC_PERIOD_MS			5000
 
+/*
+ * End of charge: report 100 % until unplugged or until the capacity has
+ * dropped this much (top-up charges keep it), then step down one percent
+ * per QG_FULL_RAMP_MS until the estimate is reached again.
+ */
+#define QG_FULL_HOLD_DROP		5
+#define QG_FULL_RAMP_MS			(2 * 60 * MSEC_PER_SEC)
+
 struct qcom_qg {
 	struct device *dev;
 	struct regmap *regmap;
@@ -130,6 +138,12 @@ struct qcom_qg {
 	int anchor_cap;		/* capacity at the last OCV, -1: not computed */
 	s64 cc_uah;		/* charge into the battery since the last OCV */
 	ktime_t cc_last;
+
+	/* End of charge, also under cc_lock */
+	bool full;		/* the charger has terminated: report 100 % */
+	int full_raw;		/* the estimated capacity when it did */
+	bool ramp;		/* stepping down from 100 % to the estimate */
+	ktime_t ramp_start;
 };
 
 static inline unsigned int qg_raw_to_uv(u16 raw)
@@ -404,6 +418,8 @@ static void qg_cc_reanchor(struct qcom_qg *qg)
 	qg->cc_last = ktime_get_boottime();
 }
 
+static void qg_update_full(struct qcom_qg *qg, struct power_supply *psy);
+
 static void qg_cc_work(struct work_struct *work)
 {
 	struct qcom_qg *qg = container_of(work, struct qcom_qg, cc_work.work);
@@ -419,6 +435,8 @@ static void qg_cc_work(struct work_struct *work)
 			qg->cc_last = now;
 		}
 	}
+
+	qg_update_full(qg, qg->psy);
 
 	schedule_delayed_work(&qg->cc_work, msecs_to_jiffies(QG_CC_PERIOD_MS));
 }
@@ -507,7 +525,7 @@ static int qg_get_charge_now(struct qcom_qg *qg, int *charge_uah)
 	return 0;
 }
 
-static int qg_get_capacity(struct qcom_qg *qg, int *capacity)
+static int qg_get_raw_capacity(struct qcom_qg *qg, int *capacity)
 {
 	int charge_uah, ret;
 
@@ -519,6 +537,84 @@ static int qg_get_capacity(struct qcom_qg *qg, int *capacity)
 					    qg->batt_info->charge_full_design_uah),
 			  0, 100);
 	return 0;
+}
+
+/*
+ * The battery is full when the charger terminates, but the estimate from
+ * the OCV tables and charge counting is a few percent short at that point
+ * (more so with a higher termination current). Report 100 % then, and
+ * come back down to the estimate gradually instead of jumping.
+ */
+static int qg_get_capacity(struct qcom_qg *qg, int *capacity)
+{
+	int raw, ramp, ret;
+
+	ret = qg_get_raw_capacity(qg, &raw);
+	if (ret)
+		return ret;
+
+	guard(mutex)(&qg->cc_lock);
+
+	if (qg->full) {
+		*capacity = 100;
+		return 0;
+	}
+
+	if (qg->ramp) {
+		ramp = 100 - div_s64(ktime_ms_delta(ktime_get_boottime(),
+						    qg->ramp_start),
+				     QG_FULL_RAMP_MS);
+		if (ramp > raw) {
+			*capacity = ramp;
+			return 0;
+		}
+		qg->ramp = false;
+	}
+
+	*capacity = raw;
+	return 0;
+}
+
+static void qg_update_full(struct qcom_qg *qg, struct power_supply *psy)
+{
+	union power_supply_propval val;
+	bool online, done, changed = false;
+	int raw;
+
+	if (!qg->batt_present || qg_get_raw_capacity(qg, &raw))
+		return;
+
+	online = power_supply_am_i_supplied(psy) > 0;
+	done = online &&
+	       !power_supply_get_property_from_supplier(psy,
+							POWER_SUPPLY_PROP_STATUS,
+							&val) &&
+	       val.intval == POWER_SUPPLY_STATUS_FULL;
+
+	scoped_guard(mutex, &qg->cc_lock) {
+		if (done && !qg->full) {
+			qg->full = true;
+			qg->full_raw = raw;
+			changed = true;
+		} else if (qg->full &&
+			   (!online || raw <= qg->full_raw - QG_FULL_HOLD_DROP)) {
+			qg->full = false;
+			qg->ramp = true;
+			qg->ramp_start = ktime_get_boottime();
+			changed = true;
+		}
+	}
+
+	if (changed) {
+		dev_info(qg->dev, "end of charge %s at %d %%\n",
+			done ? "reached" : "left", raw);
+		power_supply_changed(psy);
+	}
+}
+
+static void qg_external_power_changed(struct power_supply *psy)
+{
+	qg_update_full(power_supply_get_drvdata(psy), psy);
 }
 
 static int qg_get_charge_full(struct qcom_qg *qg, int *charge_uah)
@@ -828,6 +924,7 @@ static const struct power_supply_desc qg_psy_desc = {
 	.properties = qg_properties,
 	.num_properties = ARRAY_SIZE(qg_properties),
 	.get_property = qg_get_property,
+	.external_power_changed = qg_external_power_changed,
 };
 
 static int qg_get_optional_irq(struct qcom_qg *qg, struct platform_device *pdev,
