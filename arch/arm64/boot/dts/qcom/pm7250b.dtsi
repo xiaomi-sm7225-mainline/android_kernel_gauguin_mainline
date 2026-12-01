@@ -225,7 +225,7 @@
 					  "fifo-done",
 					  "good-ocv";
 			nvmem = <&pm7250b_sdam_2>;
-			power-supplies = <&pm7250b_typec>;
+			power-supplies = <&pm7250b_charger>;
 			status = "disabled";
 		};
 
