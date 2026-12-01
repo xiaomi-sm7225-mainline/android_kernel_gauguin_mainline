@@ -27,11 +27,18 @@ struct q6afe_dai_priv_data {
 	uint32_t data_align;
 };
 
+/* A LPASS clock enabled for a port through set_sysclk() */
+struct q6afe_dai_sysclk {
+	int clk_id;
+	int clk_attri;
+};
+
 struct q6afe_dai_data {
 	struct q6afe_port *port[AFE_PORT_MAX];
 	struct q6afe_port_config port_config[AFE_PORT_MAX];
 	bool is_port_started[AFE_PORT_MAX];
 	struct q6afe_dai_priv_data priv[AFE_PORT_MAX];
+	struct q6afe_dai_sysclk sysclk[AFE_PORT_MAX];
 };
 
 static int q6slim_hw_params(struct snd_pcm_substream *substream,
@@ -373,15 +380,29 @@ static void q6afe_dai_shutdown(struct snd_pcm_substream *substream,
 	struct q6afe_dai_data *dai_data = dev_get_drvdata(dai->dev);
 	int rc;
 
-	if (!dai_data->is_port_started[dai->id])
-		return;
+	struct q6afe_dai_sysclk *sysclk = &dai_data->sysclk[dai->id];
 
-	rc = q6afe_port_stop(dai_data->port[dai->id]);
-	if (rc < 0)
-		dev_err(dai->dev, "fail to close AFE port (%d)\n", rc);
+	if (dai_data->is_port_started[dai->id]) {
+		rc = q6afe_port_stop(dai_data->port[dai->id]);
+		if (rc < 0)
+			dev_err(dai->dev, "fail to close AFE port (%d)\n", rc);
 
-	dai_data->is_port_started[dai->id] = false;
+		dai_data->is_port_started[dai->id] = false;
+	}
 
+	/*
+	 * Disable the clock set up for the port, after stopping it. The DSP
+	 * keeps LPASS powered for as long as such a clock is enabled.
+	 */
+	if (sysclk->clk_id) {
+		rc = q6afe_port_set_sysclk(dai_data->port[dai->id],
+					   sysclk->clk_id, sysclk->clk_attri,
+					   Q6AFE_LPASS_CLK_ROOT_DEFAULT, 0, 0);
+		if (rc < 0)
+			dev_err(dai->dev, "fail to disable clock %d (%d)\n",
+				sysclk->clk_id, rc);
+		sysclk->clk_id = 0;
+	}
 }
 
 static int q6afe_dai_prepare(struct snd_pcm_substream *substream,
@@ -489,6 +510,8 @@ static int q6afe_mi2s_set_sysclk(struct snd_soc_dai *dai,
 {
 	struct q6afe_dai_data *dai_data = dev_get_drvdata(dai->dev);
 	struct q6afe_port *port = dai_data->port[dai->id];
+	struct q6afe_dai_sysclk *sysclk = &dai_data->sysclk[dai->id];
+	int clk_attri, ret;
 
 	switch (clk_id) {
 	case LPAIF_DIG_CLK:
@@ -502,15 +525,26 @@ static int q6afe_mi2s_set_sysclk(struct snd_soc_dai *dai,
 	case Q6AFE_LPASS_CLK_ID_PRI_MI2S_IBIT ... Q6AFE_LPASS_CLK_ID_QUI_MI2S_OSR:
 	case Q6AFE_LPASS_CLK_ID_MCLK_1 ... Q6AFE_LPASS_CLK_ID_INT_MCLK_1:
 	case Q6AFE_LPASS_CLK_ID_WSA_CORE_MCLK ... Q6AFE_LPASS_CLK_ID_VA_CORE_2X_MCLK:
-		return q6afe_port_set_sysclk(port, clk_id,
-					     Q6AFE_LPASS_CLK_ATTRIBUTE_COUPLE_NO,
-					     Q6AFE_LPASS_CLK_ROOT_DEFAULT,
-					     freq, dir);
+		clk_attri = Q6AFE_LPASS_CLK_ATTRIBUTE_COUPLE_NO;
+		break;
 	case Q6AFE_LPASS_CLK_ID_PRI_TDM_IBIT ... Q6AFE_LPASS_CLK_ID_QUIN_TDM_EBIT:
-		return q6afe_port_set_sysclk(port, clk_id,
-					     Q6AFE_LPASS_CLK_ATTRIBUTE_INVERT_COUPLE_NO,
-					     Q6AFE_LPASS_CLK_ROOT_DEFAULT,
-					     freq, dir);
+		clk_attri = Q6AFE_LPASS_CLK_ATTRIBUTE_INVERT_COUPLE_NO;
+		break;
+	default:
+		return 0;
+	}
+
+	ret = q6afe_port_set_sysclk(port, clk_id, clk_attri,
+				    Q6AFE_LPASS_CLK_ROOT_DEFAULT, freq, dir);
+	if (ret)
+		return ret;
+
+	/* Remember it to disable it when the port shuts down */
+	if (freq) {
+		sysclk->clk_id = clk_id;
+		sysclk->clk_attri = clk_attri;
+	} else if (sysclk->clk_id == clk_id) {
+		sysclk->clk_id = 0;
 	}
 
 	return 0;
