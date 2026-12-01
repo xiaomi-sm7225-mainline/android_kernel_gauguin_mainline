@@ -74,6 +74,11 @@ enum smb_generation {
 #define SMB2_SOC_LT_CHG_RECHARGE_THRESH_SEL_BIT		BIT(2)
 #define SMB2_VBT_LT_CHG_RECHARGE_THRESH_SEL_BIT		BIT(1)
 
+/* ADC based current termination, big-endian, 32767 = 10 A, charging < 0 */
+#define SMB5_CHGR_ADC_ITERM_UP_THD_MSB			0x67
+#define SMB5_ITERM_FULL_SCALE_UA			10000000
+#define SMB5_ITERM_FULL_SCALE_RAW			32767
+
 #define SMB5_CHARGE_RCHG_SOC_THRESHOLD_CFG_REG		0x7D
 #define SMB5_CHARGE_RCHG_SOC_THRESHOLD_CFG_MASK		GENMASK(7, 0)
 
@@ -1106,6 +1111,22 @@ static int smb_probe(struct platform_device *pdev)
 	if (rc < 0)
 		return dev_err_probe(chip->dev, rc,
 				     "Couldn't write fast charge current cfg");
+
+	if (chip->gen == SMB5 && chip->batt_info->charge_term_current_ua > 0) {
+		int iterm_ua = min(chip->batt_info->charge_term_current_ua,
+				   SMB5_ITERM_FULL_SCALE_UA);
+		s16 raw = -div_s64((s64)iterm_ua * SMB5_ITERM_FULL_SCALE_RAW,
+				   SMB5_ITERM_FULL_SCALE_UA);
+		u8 buf[2] = { (u16)raw >> 8, raw & 0xff };
+
+		rc = regmap_bulk_write(chip->regmap,
+				       chip->base + SMB5_CHGR_ADC_ITERM_UP_THD_MSB,
+				       buf, sizeof(buf));
+		if (rc < 0)
+			return dev_err_probe(chip->dev, rc,
+					     "Couldn't write termination current");
+		dev_info(chip->dev, "termination current %d uA\n", iterm_ua);
+	}
 
 	rc = regmap_write_bits(chip->regmap, chip->base + AICL_RERUN_TIME_CFG,
 			       AICL_RERUN_TIME_MASK, AIC_RERUN_TIME_3_SECS);
