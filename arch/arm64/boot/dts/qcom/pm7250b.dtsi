@@ -59,6 +59,7 @@
 				      <&pm7250b_adc ADC5_USB_IN_V_16>;
 			io-channel-names = "usbin_i",
 					   "usbin_v";
+			power-supplies = <&pm7250b_typec>;
 			status = "disabled";
 		};
 
