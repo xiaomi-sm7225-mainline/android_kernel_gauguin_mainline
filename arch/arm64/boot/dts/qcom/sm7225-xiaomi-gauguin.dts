@@ -94,6 +94,8 @@
 		 */
 		constant-charge-voltage-max-microvolt = <4450000>;
 		constant-charge-current-max-microamp = <3000000>;
+		/* Stock terminates at 220 mA (the bootloader leaves 100 mA) */
+		charge-term-current-microamp = <220000>;
 		operating-range-celsius = <0 48>;
 		alert-celsius = <(-10) 60>;
 
