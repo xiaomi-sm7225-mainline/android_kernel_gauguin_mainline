@@ -1667,6 +1667,12 @@
 };
 
 &wifi {
+	/*
+	 * BRINGUP, unit specific: the factory address stored in persist
+	 * (wlan_mac.bin). Without it ath10k picks a random one each boot.
+	 */
+	local-mac-address = [64 a2 00 5a 9f 1e];
+
 	/* Supplies as on stock (icnss) and FP4 */
 	vdd-0.8-cx-mx-supply = <&vreg_l4a>;
 	vdd-1.8-xo-supply = <&vreg_l7a>;
