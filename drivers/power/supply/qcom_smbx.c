@@ -201,6 +201,7 @@ enum smb_generation {
 #define CDP_CURRENT_UA					1500000
 #define DCP_CURRENT_UA					1500000
 #define CURRENT_MAX_UA					DCP_CURRENT_UA
+#define TYPEC_CURRENT_MAX_UA				3000000
 
 /* pmi8998 registers represent current in increments of 1/40th of an amp */
 #define CURRENT_SCALE_FACTOR				25000
@@ -453,8 +454,32 @@ static int smb_set_current_limit(struct smb_chip *chip, unsigned int val)
 			    val_raw);
 }
 
+/*
+ * The current a Type-C source advertises (Rp 1.5 A / 3 A, or a USB PD
+ * contract), as reported by the Type-C port's power supply. 0 if there is
+ * none, or the source only advertises the USB default.
+ */
+static unsigned int smb_get_typec_current(struct smb_chip *chip)
+{
+	union power_supply_propval val;
+
+	if (power_supply_get_property_from_supplier(chip->chg_psy,
+						    POWER_SUPPLY_PROP_ONLINE,
+						    &val) || !val.intval)
+		return 0;
+
+	if (power_supply_get_property_from_supplier(chip->chg_psy,
+						    POWER_SUPPLY_PROP_CURRENT_MAX,
+						    &val) || val.intval <= 0)
+		return 0;
+
+	return min(val.intval, TYPEC_CURRENT_MAX_UA);
+}
+
 static void smb_status_change_work(struct work_struct *work)
 {
+	unsigned int typec_ua;
+	bool use_typec;
 	unsigned int charger_type, current_ua;
 	int usb_online = 0;
 	int count, rc;
@@ -501,7 +526,28 @@ static void smb_status_change_work(struct work_struct *work)
 		break;
 	}
 
+	/*
+	 * A Type-C source can offer more than BC1.2 detection tells, e.g. a
+	 * USB-C port detected as SDP that advertises 3 A. AICL still backs off
+	 * if the source can't deliver it.
+	 */
+	typec_ua = smb_get_typec_current(chip);
+	use_typec = typec_ua > current_ua;
+	if (use_typec) {
+		dev_dbg(chip->dev, "Type-C source offers %u uA\n", typec_ua);
+		current_ua = typec_ua;
+	}
+
 	smb_set_current_limit(chip, current_ua);
+
+	/*
+	 * After APSD the hardware applies its own limit for the detected
+	 * type (USB 2.0 500 mA for an SDP) unless told to keep the
+	 * programmed one.
+	 */
+	regmap_update_bits(chip->regmap, chip->base + USBIN_LOAD_CFG,
+			   ICL_OVERRIDE_AFTER_APSD_BIT,
+			   use_typec ? ICL_OVERRIDE_AFTER_APSD_BIT : 0);
 	power_supply_changed(chip->chg_psy);
 }
 
@@ -722,6 +768,16 @@ static irqreturn_t smb_handle_wdog_bark(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
+/* The Type-C source's offer changed: re-evaluate the input current limit */
+static void smb_external_power_changed(struct power_supply *psy)
+{
+	struct smb_chip *chip = power_supply_get_drvdata(psy);
+
+	/* Give APSD time to finish, as on plug-in */
+	schedule_delayed_work(&chip->status_change_work,
+			      msecs_to_jiffies(1500));
+}
+
 static const struct power_supply_desc smb_psy_desc = {
 	.name = "SMB2_charger",
 	.type = POWER_SUPPLY_TYPE_USB,
@@ -734,6 +790,7 @@ static const struct power_supply_desc smb_psy_desc = {
 	.get_property = smb_get_property,
 	.set_property = smb_set_property,
 	.property_is_writeable = smb_property_is_writable,
+	.external_power_changed = smb_external_power_changed,
 };
 
 /* Init sequence derived from vendor downstream driver */
@@ -1033,6 +1090,13 @@ static int smb_probe(struct platform_device *pdev)
 	if (rc < 0)
 		return rc;
 
+	/* Before the power supply: its supplier can call back right away */
+	rc = devm_delayed_work_autocancel(chip->dev, &chip->status_change_work,
+					  smb_status_change_work);
+	if (rc)
+		return dev_err_probe(chip->dev, rc,
+				     "Failed to init status change work\n");
+
 	supply_config.drv_data = chip;
 	supply_config.fwnode = dev_fwnode(&pdev->dev);
 
@@ -1056,12 +1120,6 @@ static int smb_probe(struct platform_device *pdev)
 	if (rc)
 		return dev_err_probe(chip->dev, rc,
 				     "Failed to get battery info\n");
-
-	rc = devm_delayed_work_autocancel(chip->dev, &chip->status_change_work,
-					  smb_status_change_work);
-	if (rc)
-		return dev_err_probe(chip->dev, rc,
-				     "Failed to init status change work\n");
 
 	rc = smb_set_float_voltage(chip);
 	if (rc < 0)
