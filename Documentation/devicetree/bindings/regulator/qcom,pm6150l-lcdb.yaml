@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/regulator/qcom,pm6150l-lcdb.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Qualcomm LCD bias (LCDB) regulator
+
+maintainers:
+  - Penguin766 <noreply@example.invalid>
+
+description:
+  The LCDB block of Qualcomm PMICs such as the PM6150L generates the
+  positive and negative bias of LCD panels. It is switched on and off as
+  one supply; the output voltages are programmed by the bootloader.
+
+allOf:
+  - $ref: regulator.yaml#
+
+properties:
+  compatible:
+    const: qcom,pm6150l-lcdb
+
+  reg:
+    maxItems: 1
+
+required:
+  - compatible
+  - reg
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    pmic {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        regulator@ec00 {
+            compatible = "qcom,pm6150l-lcdb";
+            reg = <0xec00>;
+            regulator-name = "lcdb";
+            regulator-boot-on;
+        };
+    };
