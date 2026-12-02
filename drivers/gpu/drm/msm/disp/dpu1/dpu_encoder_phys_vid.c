@@ -330,6 +330,38 @@ static void dpu_encoder_phys_vid_setup_timing_engine(
 	programmable_fetch_config(phys_enc, &timing_params);
 }
 
+/*
+ * Seamless change of the vertical front porch: only the vsync period and the
+ * programmable fetch start change. The INTF timing registers are latched on
+ * the next INTF flush, like on enable.
+ */
+static void dpu_encoder_phys_vid_update_vfp(struct dpu_encoder_phys *phys_enc)
+{
+	struct dpu_hw_intf_timing_params timing_params = { 0 };
+	struct drm_display_mode mode;
+	const struct msm_format *fmt;
+	unsigned long lock_flags;
+
+	if (phys_enc->split_role != ENC_ROLE_SOLO ||
+	    !phys_enc->hw_intf->ops.setup_timing_gen)
+		return;
+
+	drm_mode_init(&mode, &phys_enc->cached_mode);
+	drm_mode_to_intf_timing_params(phys_enc, &mode, &timing_params);
+	fmt = mdp_get_format(&phys_enc->dpu_kms->base,
+			     dpu_encoder_get_drm_fmt(phys_enc), 0);
+
+	spin_lock_irqsave(phys_enc->enc_spinlock, lock_flags);
+	phys_enc->hw_intf->ops.setup_timing_gen(phys_enc->hw_intf,
+						&timing_params, fmt);
+	spin_unlock_irqrestore(phys_enc->enc_spinlock, lock_flags);
+
+	programmable_fetch_config(phys_enc, &timing_params);
+
+	phys_enc->hw_ctl->ops.update_pending_flush_intf(phys_enc->hw_ctl,
+							phys_enc->hw_intf->idx);
+}
+
 static void dpu_encoder_phys_vid_vblank_irq(void *arg)
 {
 	struct dpu_encoder_phys *phys_enc = arg;
@@ -750,6 +782,7 @@ static void dpu_encoder_phys_vid_init_ops(struct dpu_encoder_phys_ops *ops)
 	ops->needs_single_flush = dpu_encoder_phys_vid_needs_single_flush;
 	ops->get_line_count = dpu_encoder_phys_vid_get_line_count;
 	ops->get_frame_count = dpu_encoder_phys_vid_get_frame_count;
+	ops->update_vfp = dpu_encoder_phys_vid_update_vfp;
 }
 
 /**

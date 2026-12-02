@@ -90,6 +90,8 @@ struct dpu_encoder_phys;
  *                              on idle power collapse prepare
  * @restore:			Restore all the encoder configs.
  * @get_line_count:		Obtain current vertical line count
+ * @update_vfp:		Reprogram the timing engine for a new vertical front
+ *			porch (cached_mode) without disabling it
  */
 
 struct dpu_encoder_phys_ops {
@@ -118,6 +120,7 @@ struct dpu_encoder_phys_ops {
 	void (*cleanup_wb_job)(struct dpu_encoder_phys *phys_enc,
 			struct drm_writeback_job *job);
 	bool (*is_valid_for_commit)(struct dpu_encoder_phys *phys_enc);
+	void (*update_vfp)(struct dpu_encoder_phys *encoder);
 };
 
 /**

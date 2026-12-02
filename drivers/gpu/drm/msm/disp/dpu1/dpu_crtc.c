@@ -1456,6 +1456,69 @@ int dpu_crtc_check_mode_changed(struct drm_crtc_state *old_crtc_state,
 	return 0;
 }
 
+/*
+ * True if the two modes only differ in the vertical front porch: same pixel
+ * clock, horizontal timings, active height, vsync width and back porch.
+ */
+static bool dpu_crtc_mode_vfp_only_diff(const struct drm_display_mode *a,
+					const struct drm_display_mode *b)
+{
+	return a->clock == b->clock &&
+	       a->hdisplay == b->hdisplay &&
+	       a->hsync_start == b->hsync_start &&
+	       a->hsync_end == b->hsync_end &&
+	       a->htotal == b->htotal &&
+	       a->hskew == b->hskew &&
+	       a->vdisplay == b->vdisplay &&
+	       a->vsync_end - a->vsync_start == b->vsync_end - b->vsync_start &&
+	       a->vtotal - a->vsync_end == b->vtotal - b->vsync_end &&
+	       a->vscan == b->vscan &&
+	       a->flags == b->flags;
+}
+
+/*
+ * A refresh rate change done by stretching the vertical front porch (panels
+ * that list several modes with the same pixel clock) can be applied to a
+ * running DSI video mode pipeline without a modeset, see
+ * dpu_encoder_update_vfp().
+ */
+static bool dpu_crtc_is_seamless_vfp_change(struct drm_crtc *crtc,
+					    struct drm_atomic_state *state)
+{
+	struct drm_crtc_state *old_state =
+		drm_atomic_get_old_crtc_state(state, crtc);
+	struct drm_crtc_state *new_state =
+		drm_atomic_get_new_crtc_state(state, crtc);
+	struct drm_encoder *drm_enc;
+
+	if (!old_state->enable || !new_state->enable ||
+	    !old_state->active || !new_state->active ||
+	    new_state->active_changed || new_state->connectors_changed)
+		return false;
+
+	if (old_state->encoder_mask != new_state->encoder_mask ||
+	    hweight32(new_state->encoder_mask) != 1)
+		return false;
+
+	if (!old_state->ctm != !new_state->ctm ||
+	    drm_crtc_in_clone_mode(old_state) ||
+	    drm_crtc_in_clone_mode(new_state))
+		return false;
+
+	drm_for_each_encoder_mask(drm_enc, crtc->dev, new_state->encoder_mask) {
+		if (dpu_encoder_needs_modeset(drm_enc, state) ||
+		    !dpu_encoder_can_update_vfp(drm_enc))
+			return false;
+	}
+
+	if (drm_mode_equal(&old_state->mode, &new_state->mode))
+		return false;
+
+	return dpu_crtc_mode_vfp_only_diff(&old_state->mode, &new_state->mode) &&
+	       dpu_crtc_mode_vfp_only_diff(&old_state->adjusted_mode,
+					   &new_state->adjusted_mode);
+}
+
 static int dpu_crtc_atomic_check(struct drm_crtc *crtc,
 		struct drm_atomic_state *state)
 {
@@ -1470,6 +1533,13 @@ static int dpu_crtc_atomic_check(struct drm_crtc *crtc,
 	int rc = 0;
 
 	bool needs_dirtyfb = dpu_crtc_needs_dirtyfb(crtc_state);
+
+	if (crtc_state->mode_changed &&
+	    dpu_crtc_is_seamless_vfp_change(crtc, state)) {
+		DRM_DEBUG_ATOMIC("crtc%d: seamless vertical front porch change\n",
+				 crtc->base.id);
+		crtc_state->mode_changed = false;
+	}
 
 	/* don't reallocate resources if only ACTIVE has beeen changed */
 	if (crtc_state->mode_changed || crtc_state->connectors_changed) {

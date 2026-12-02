@@ -2060,6 +2060,62 @@ static void dpu_encoder_prep_dsc(struct dpu_encoder_virt *dpu_enc,
  *	Delayed: Block until next trigger can be issued.
  * @drm_enc:	encoder pointer
  */
+/**
+ * dpu_encoder_can_update_vfp - check if the vertical front porch can be
+ *	changed without a modeset (single DSI video mode interface whose host
+ *	supports double buffered timing updates)
+ * @drm_enc: Pointer to drm encoder structure
+ */
+bool dpu_encoder_can_update_vfp(struct drm_encoder *drm_enc)
+{
+	struct msm_drm_private *priv = drm_enc->dev->dev_private;
+	struct dpu_encoder_virt *dpu_enc = to_dpu_encoder_virt(drm_enc);
+	struct dpu_encoder_phys *phys;
+
+	if (dpu_enc->num_phys_encs != 1 ||
+	    dpu_enc->disp_info.intf_type != INTF_DSI)
+		return false;
+
+	phys = dpu_enc->phys_encs[0];
+	if (!phys->ops.update_vfp || phys->split_role != ENC_ROLE_SOLO)
+		return false;
+
+	return msm_dsi_can_update_vtotal(priv->kms->dsi[dpu_enc->disp_info.h_tile_instance[0]]);
+}
+
+/*
+ * Apply a front porch change that dpu_crtc_atomic_check() let through
+ * without a modeset: the CRTC mode differs from the one the timing engine
+ * was set up with.
+ */
+static void dpu_encoder_update_vfp(struct dpu_encoder_virt *dpu_enc)
+{
+	struct msm_drm_private *priv = dpu_enc->base.dev->dev_private;
+	struct drm_crtc *crtc = dpu_enc->base.crtc;
+	const struct drm_display_mode *mode;
+	struct dpu_encoder_phys *phys;
+	int ret;
+
+	if (!crtc || !crtc->state || dpu_enc->num_phys_encs != 1)
+		return;
+
+	phys = dpu_enc->phys_encs[0];
+	mode = &crtc->state->adjusted_mode;
+	if (!phys->ops.update_vfp || drm_mode_equal(mode, &phys->cached_mode))
+		return;
+
+	DPU_DEBUG_ENC(dpu_enc, "vtotal %d -> %d\n",
+		      phys->cached_mode.vtotal, mode->vtotal);
+
+	phys->cached_mode = *mode;
+	phys->ops.update_vfp(phys);
+
+	ret = msm_dsi_update_vtotal(priv->kms->dsi[dpu_enc->disp_info.h_tile_instance[0]],
+				    mode);
+	if (ret)
+		DPU_ERROR_ENC(dpu_enc, "failed to update DSI timing: %d\n", ret);
+}
+
 void dpu_encoder_prepare_for_kickoff(struct drm_encoder *drm_enc)
 {
 	struct dpu_encoder_virt *dpu_enc;
@@ -2070,6 +2126,8 @@ void dpu_encoder_prepare_for_kickoff(struct drm_encoder *drm_enc)
 	dpu_enc = to_dpu_encoder_virt(drm_enc);
 
 	trace_dpu_enc_prepare_kickoff(DRMID(drm_enc));
+
+	dpu_encoder_update_vfp(dpu_enc);
 
 	/* prepare for next kickoff, may include waiting on previous kickoff */
 	DPU_ATRACE_BEGIN("enc_prepare_for_kickoff");

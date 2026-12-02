@@ -58,6 +58,8 @@ int dpu_encoder_wait_for_tx_complete(struct drm_encoder *drm_encoder);
 
 enum dpu_intf_mode dpu_encoder_get_intf_mode(struct drm_encoder *encoder);
 
+bool dpu_encoder_can_update_vfp(struct drm_encoder *drm_enc);
+
 void dpu_encoder_virt_runtime_resume(struct drm_encoder *encoder);
 
 uint32_t dpu_encoder_get_clones(struct drm_encoder *drm_enc);
