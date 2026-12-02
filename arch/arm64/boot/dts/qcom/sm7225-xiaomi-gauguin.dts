@@ -1251,6 +1251,10 @@
 	status = "okay";
 };
 
+&pm7250b_vib {
+	status = "okay";
+};
+
 &pm6350_gpios {
 	gpio_keys_pin: gpio-keys-state {
 		pins = "gpio2";
