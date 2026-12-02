@@ -4,11 +4,19 @@
  * Copyright (c) 2013, The Linux Foundation. All rights reserved.
  */
 
+#include <linux/device.h>
 #include <linux/module.h>
 #include <linux/skbuff.h>
 #include <linux/rpmsg.h>
 
 #include "qrtr.h"
+
+/*
+ * Time a received packet keeps the system awake when the channel is a wakeup
+ * source, so that the userspace client gets to read it before the next
+ * suspend attempt.
+ */
+#define QRTR_SMD_WAKEUP_MS	500
 
 struct qrtr_smd_dev {
 	struct qrtr_endpoint ep;
@@ -25,6 +33,14 @@ static int qcom_smd_qrtr_callback(struct rpmsg_device *rpdev,
 
 	if (!qdev)
 		return -EAGAIN;
+
+	/*
+	 * The edge interrupt is serviced during s2idle without waking the
+	 * system up. Let remotes that deliver wakeup events over QRTR, like
+	 * a DSP serving wake-up sensors, wake it when userspace asked for it.
+	 */
+	if (device_may_wakeup(&rpdev->dev))
+		pm_wakeup_dev_event(&rpdev->dev, QRTR_SMD_WAKEUP_MS, true);
 
 	rc = qrtr_endpoint_post(&qdev->ep, data, len);
 	if (rc == -EINVAL) {
@@ -75,6 +91,9 @@ static int qcom_smd_qrtr_probe(struct rpmsg_device *rpdev)
 
 	dev_set_drvdata(&rpdev->dev, qdev);
 
+	/* Disabled by default: every packet from the remote would wake */
+	device_set_wakeup_capable(&rpdev->dev, true);
+
 	dev_dbg(&rpdev->dev, "Qualcomm SMD QRTR driver probed\n");
 
 	return 0;
@@ -84,6 +103,7 @@ static void qcom_smd_qrtr_remove(struct rpmsg_device *rpdev)
 {
 	struct qrtr_smd_dev *qdev = dev_get_drvdata(&rpdev->dev);
 
+	device_init_wakeup(&rpdev->dev, false);
 	qrtr_endpoint_unregister(&qdev->ep);
 
 	dev_set_drvdata(&rpdev->dev, NULL);
