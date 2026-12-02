@@ -43,6 +43,11 @@ properties:
   spi-max-frequency:
     description: Set max frequency to spi bus communication. This is optional.
 
+  wakeup-source:
+    description: Offer double tap to wake. For in-cell controllers that
+                 follow a panel, vdd-supply and vio-supply are the panel
+                 supplies the controller keeps on while the panel is off.
+
 unevaluatedProperties: false
 
 required:
