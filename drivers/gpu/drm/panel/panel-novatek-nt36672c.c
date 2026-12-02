@@ -270,8 +270,17 @@ static int nt36672c_unprepare(struct drm_panel *panel)
 		dev_err(&ctx->dsi->dev, "failed to power off panel: %d\n",
 			dsi_ctx.accum_err);
 
-	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
 	regulator_bulk_disable(ARRAY_SIZE(nt36672c_supplies), ctx->supplies);
+
+	/*
+	 * The in-cell touch controller shares the panel supplies and reset.
+	 * While it watches for wakeup gestures it keeps the supplies enabled,
+	 * and resetting the panel would stop it too, so only put the panel in
+	 * reset once its supplies are really off (as the vendor driver does
+	 * when double tap to wake is on).
+	 */
+	if (!regulator_is_enabled(ctx->supplies[1].consumer))
+		gpiod_set_value_cansleep(ctx->reset_gpio, 1);
 
 	return 0;
 }
