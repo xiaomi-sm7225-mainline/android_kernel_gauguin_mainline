@@ -22,6 +22,17 @@ bool msm_dsi_wide_bus_enabled(struct msm_dsi *msm_dsi)
 	return msm_dsi_host_is_wide_bus_enabled(msm_dsi->host);
 }
 
+bool msm_dsi_can_update_vtotal(struct msm_dsi *msm_dsi)
+{
+	return msm_dsi_host_can_update_vtotal(msm_dsi->host);
+}
+
+int msm_dsi_update_vtotal(struct msm_dsi *msm_dsi,
+			  const struct drm_display_mode *mode)
+{
+	return msm_dsi_host_update_vtotal(msm_dsi->host, mode);
+}
+
 static int dsi_get_phy(struct msm_dsi *msm_dsi)
 {
 	struct platform_device *pdev = msm_dsi->pdev;

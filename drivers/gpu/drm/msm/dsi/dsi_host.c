@@ -975,6 +975,14 @@ static void dsi_update_dsc_timing(struct msm_dsi_host *msm_host, bool is_cmd_mod
 	}
 }
 
+static bool dsi_host_has_timing_db(struct msm_dsi_host *msm_host)
+{
+	const struct msm_dsi_cfg_handler *cfg_hnd = msm_host->cfg_hnd;
+
+	return cfg_hnd->major == MSM_DSI_VER_MAJOR_6G &&
+	       cfg_hnd->minor >= MSM_DSI_6G_VER_MINOR_V2_2_1;
+}
+
 static void dsi_timing_setup(struct msm_dsi_host *msm_host, bool is_bonded_dsi)
 {
 	struct drm_display_mode *mode = msm_host->mode;
@@ -1066,6 +1074,10 @@ static void dsi_timing_setup(struct msm_dsi_host *msm_host, bool is_bonded_dsi)
 	if (msm_host->mode_flags & MIPI_DSI_MODE_VIDEO) {
 		if (msm_host->dsc)
 			dsi_update_dsc_timing(msm_host, false);
+
+		/* Full timing setup: registers take effect immediately */
+		if (dsi_host_has_timing_db(msm_host))
+			dsi_write(msm_host, REG_DSI_TIMING_DB_MODE, 0);
 
 		dsi_write(msm_host, REG_DSI_ACTIVE_H,
 			DSI_ACTIVE_H_START(ha_start) |
@@ -2560,6 +2572,58 @@ int msm_dsi_host_set_display_mode(struct mipi_dsi_host *host,
 	}
 
 	return 0;
+}
+
+bool msm_dsi_host_can_update_vtotal(struct mipi_dsi_host *host)
+{
+	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
+
+	return (msm_host->mode_flags & MIPI_DSI_MODE_VIDEO) &&
+	       dsi_host_has_timing_db(msm_host);
+}
+
+/**
+ * msm_dsi_host_update_vtotal() - change the vertical front porch seamlessly
+ * @host: DSI host
+ * @mode: new mode, differing from the current one only in the vertical front
+ *        porch (vsync_start, vsync_end and vtotal shifted by the same amount)
+ *
+ * In video mode the vertical front porch only affects the TOTAL register.
+ * Write it double buffered, so that the new value takes effect at the next
+ * frame boundary without stopping the video engine.
+ *
+ * Return: 0 on success, -EOPNOTSUPP if the host cannot do it.
+ */
+int msm_dsi_host_update_vtotal(struct mipi_dsi_host *host,
+			       const struct drm_display_mode *mode)
+{
+	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
+	int ret = 0;
+
+	if (!msm_dsi_host_can_update_vtotal(host))
+		return -EOPNOTSUPP;
+
+	mutex_lock(&msm_host->dev_mutex);
+
+	if (!msm_host->mode || !msm_host->power_on) {
+		ret = -EINVAL;
+		goto unlock;
+	}
+
+	msm_host->mode->vsync_start = mode->vsync_start;
+	msm_host->mode->vsync_end = mode->vsync_end;
+	msm_host->mode->vtotal = mode->vtotal;
+
+	dsi_write(msm_host, REG_DSI_TIMING_DB_MODE, DSI_TIMING_DB_MODE_ENABLE);
+	dsi_write(msm_host, REG_DSI_TOTAL,
+		  (dsi_read(msm_host, REG_DSI_TOTAL) & ~DSI_TOTAL_V_TOTAL__MASK) |
+		  DSI_TOTAL_V_TOTAL(mode->vtotal - 1));
+	dsi_write(msm_host, REG_DSI_TIMING_FLUSH, DSI_TIMING_FLUSH_FLUSH);
+
+unlock:
+	mutex_unlock(&msm_host->dev_mutex);
+
+	return ret;
 }
 
 enum drm_mode_status msm_dsi_host_check_dsc(struct mipi_dsi_host *host,
