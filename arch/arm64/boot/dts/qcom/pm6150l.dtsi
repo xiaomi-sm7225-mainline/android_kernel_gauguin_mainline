@@ -115,6 +115,12 @@
 			status = "disabled";
 		};
 
+		pm6150l_lcdb: regulator@ec00 {
+			compatible = "qcom,pm6150l-lcdb";
+			reg = <0xec00>;
+			status = "disabled";
+		};
+
 		pm6150l_lpg: pwm {
 			compatible = "qcom,pm6150l-lpg", "qcom,pm8150l-lpg";
 
