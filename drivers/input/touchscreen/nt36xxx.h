@@ -50,6 +50,7 @@ enum nt36xxx_chips {
 
 enum nt36xxx_cmds {
 	NT36XXX_CMD_ENTER_SLEEP = 0x11,
+	NT36XXX_CMD_ENTER_WKUP_GESTURE = 0x13,
 	NT36XXX_CMD_BOOTLOADER_RESET = 0x69,
 };
 

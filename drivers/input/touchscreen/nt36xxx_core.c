@@ -10,6 +10,7 @@
  * Based on nt36xxx.c i2c driver from AngeloGioacchino Del Regno
  */
 
+#include <linux/completion.h>
 #include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/devm-helpers.h>
@@ -22,7 +23,9 @@
 #include <linux/of.h>
 #include <linux/of_device.h>
 #include <linux/pm_runtime.h>
+#include <linux/pm_wakeup.h>
 #include <linux/printk.h>
+#include <linux/property.h>
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
 #include <linux/unaligned.h>
@@ -100,6 +103,17 @@ struct nt36xxx_ts {
 	struct nt36xxx_abs_object abs_obj;
 
 	struct drm_panel_follower panel_follower;
+
+	/*
+	 * Wakeup gestures (in-cell controllers following the panel): the
+	 * controller runs off the panel supplies, so hold them while the
+	 * panel is off and the controller watches for gestures.
+	 */
+	struct regulator_bulk_data wake_supplies[2];
+	bool wake_capable;
+	bool gesture_mode;
+	bool pm_suspended;
+	struct completion pm_resumed;
 
 	struct delayed_work work;
 
@@ -481,6 +495,51 @@ static int nt36xxx_check_reset_state(struct nt36xxx_ts *ts,
  *
  * Return: Always zero for success, negative number for error
  */
+#define NT36XXX_GESTURE_DOUBLE_CLICK	15
+/* Gesture reported in the extended protocol: function page and id follow */
+#define NT36XXX_GESTURE_DATA_PROTOCOL	30
+#define NT36XXX_FUNCPAGE_GESTURE	1
+
+static void nt36xxx_report_gesture(struct nt36xxx_ts *ts)
+{
+	u8 point[POINT_DATA_LEN + 1] = { 0 };
+	u8 gesture_id;
+	int ret;
+
+	/* Keep the system up until userspace has seen the key */
+	pm_wakeup_event(ts->dev, 1000);
+
+	/* The bus may still be suspended when the wakeup IRQ is replayed */
+	if (READ_ONCE(ts->pm_suspended) &&
+	    !wait_for_completion_timeout(&ts->pm_resumed,
+					 msecs_to_jiffies(500))) {
+		dev_err(ts->dev, "Bus not resumed, gesture dropped\n");
+		return;
+	}
+
+	ret = regmap_raw_read(ts->regmap, ts->mmap[MMAP_EVENT_BUF_ADDR],
+			      point, sizeof(point));
+	if (ret < 0) {
+		dev_err(ts->dev, "Cannot read gesture data: %d\n", ret);
+		return;
+	}
+
+	gesture_id = point[1] >> 3;
+	if (gesture_id == NT36XXX_GESTURE_DATA_PROTOCOL &&
+	    point[2] == NT36XXX_FUNCPAGE_GESTURE)
+		gesture_id = point[3];
+
+	dev_dbg(ts->dev, "gesture %u\n", gesture_id);
+
+	if (gesture_id != NT36XXX_GESTURE_DOUBLE_CLICK)
+		return;
+
+	input_report_key(ts->input, KEY_WAKEUP, 1);
+	input_sync(ts->input);
+	input_report_key(ts->input, KEY_WAKEUP, 0);
+	input_sync(ts->input);
+}
+
 static void nt36xxx_report(struct nt36xxx_ts *ts)
 {
 	struct nt36xxx_abs_object *obj = &ts->abs_obj;
@@ -574,6 +633,11 @@ static irqreturn_t nt36xxx_irq_handler(int irq, void *dev_id)
 
 	if (!ts->mmap)
 		goto exit;
+
+	if (READ_ONCE(ts->gesture_mode)) {
+		nt36xxx_report_gesture(ts);
+		return IRQ_HANDLED;
+	}
 
 	disable_irq_nosync(ts->irq);
 
@@ -1130,6 +1194,9 @@ static int nt36xxx_input_dev_config(struct nt36xxx_ts *ts, const struct input_id
 
 	touchscreen_parse_properties(ts->input, true, &ts->prop);
 
+	if (ts->wake_capable)
+		input_set_capability(ts->input, EV_KEY, KEY_WAKEUP);
+
 	WARN_ON(ts->prop.max_x < 1);
 
 	ret = input_mt_init_slots(ts->input, TOUCH_MAX_FINGER_NUM,
@@ -1225,8 +1292,29 @@ int nt36xxx_probe(struct device *dev, int irq, const struct input_id *id,
 
 	gpiod_set_consumer_name(ts->irq_gpio, "nt36xxx_irq");
 
-	if (drm_is_panel_follower(dev))
+	init_completion(&ts->pm_resumed);
+
+	if (drm_is_panel_follower(dev)) {
+		/*
+		 * The panel driver owns the supplies; they are only needed
+		 * here to keep the controller powered for wakeup gestures.
+		 */
+		if (device_property_read_bool(dev, "wakeup-source")) {
+			ts->wake_supplies[0].supply = "vdd";
+			ts->wake_supplies[1].supply = "vio";
+			ret = devm_regulator_bulk_get(dev,
+					ARRAY_SIZE(ts->wake_supplies),
+					ts->wake_supplies);
+			if (ret)
+				return dev_err_probe(dev, ret,
+					"Cannot get supplies for wakeup gestures\n");
+
+			ts->wake_capable = true;
+			/* Off by default: userspace enables it */
+			device_set_wakeup_capable(dev, true);
+		}
 		goto skip_regulators;
+	}
 
 	/* These supplies are optional, also shared with LCD panel */
 	ts->supplies[0].supply = "vdd";
@@ -1357,8 +1445,11 @@ static int __maybe_unused nt36xxx_pm_suspend(struct device *dev)
 	struct nt36xxx_ts *ts = dev_get_drvdata(dev);
 	int ret=0;
 
-	if (drm_is_panel_follower(dev))
+	if (drm_is_panel_follower(dev)) {
+		reinit_completion(&ts->pm_resumed);
+		WRITE_ONCE(ts->pm_suspended, true);
 		return 0;
+	}
 
 	disable_irq_nosync(ts->irq);
 
@@ -1388,8 +1479,11 @@ static int __maybe_unused nt36xxx_pm_resume(struct device *dev)
 	struct nt36xxx_ts *ts = dev_get_drvdata(dev);
 	int ret=0;
 
-        if (drm_is_panel_follower(dev))
-                return 0;
+	if (drm_is_panel_follower(dev)) {
+		WRITE_ONCE(ts->pm_suspended, false);
+		complete_all(&ts->pm_resumed);
+		return 0;
+	}
 
 	enable_irq(ts->irq);
 
@@ -1403,12 +1497,53 @@ EXPORT_GPL_SIMPLE_DEV_PM_OPS(nt36xxx_pm_ops,
 			     nt36xxx_pm_suspend,
 			     nt36xxx_pm_resume);
 
+static int nt36xxx_enter_gesture_mode(struct nt36xxx_ts *ts)
+{
+	u8 cmd = NT36XXX_CMD_ENTER_WKUP_GESTURE;
+	int ret;
+
+	cancel_delayed_work_sync(&ts->work);
+
+	/* Stay powered while the panel driver turns its supplies off */
+	ret = regulator_bulk_enable(ARRAY_SIZE(ts->wake_supplies),
+				    ts->wake_supplies);
+	if (ret)
+		return ret;
+
+	mutex_lock(&ts->lock);
+	ret = regmap_raw_write(ts->regmap, ts->mmap[MMAP_EVENT_BUF_ADDR] |
+			       NT36XXX_EVT_HOST_CMD, &cmd, 1);
+	if (!ret) {
+		ts->status |= NT36XXX_STATUS_SUSPEND;
+		WRITE_ONCE(ts->gesture_mode, true);
+	}
+	mutex_unlock(&ts->lock);
+
+	if (ret) {
+		dev_err(ts->dev, "Cannot enter gesture mode: %d\n", ret);
+		regulator_bulk_disable(ARRAY_SIZE(ts->wake_supplies),
+				       ts->wake_supplies);
+		return ret;
+	}
+
+	enable_irq_wake(ts->irq);
+
+	return 0;
+}
+
 static int panel_prepared(struct drm_panel_follower *follower)
 {
 	struct nt36xxx_ts *ts = container_of(follower, struct nt36xxx_ts, panel_follower);
 
-	if (ts->status & NT36XXX_STATUS_SUSPEND)
+	if (ts->gesture_mode) {
+		/* The IRQ stayed enabled; the panel holds the supplies again */
+		disable_irq_wake(ts->irq);
+		WRITE_ONCE(ts->gesture_mode, false);
+		regulator_bulk_disable(ARRAY_SIZE(ts->wake_supplies),
+				       ts->wake_supplies);
+	} else if (ts->status & NT36XXX_STATUS_SUSPEND) {
 		enable_irq(ts->irq);
+	}
 
 	/* supposed to clear the flag here, but leave to internal_pm_resume
 	 * for greater purpose, then clear flag as:
@@ -1420,6 +1555,12 @@ static int panel_prepared(struct drm_panel_follower *follower)
 static int panel_unpreparing(struct drm_panel_follower *follower)
 {
 	struct nt36xxx_ts *ts = container_of(follower, struct nt36xxx_ts, panel_follower);
+
+	/* Gestures need the firmware running */
+	if (ts->wake_capable && device_may_wakeup(ts->dev) &&
+	    (ts->status & NT36XXX_STATUS_DOWNLOAD_COMPLETE) &&
+	    !nt36xxx_enter_gesture_mode(ts))
+		return 0;
 
 	mutex_lock(&ts->lock);
 	ts->status |= NT36XXX_STATUS_SUSPEND;
