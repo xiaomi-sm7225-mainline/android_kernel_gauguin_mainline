@@ -938,6 +938,21 @@
 	firmware-name = "qcom/sm7225/xiaomi/gauguin/a615_zap.mbn";
 };
 
+&i2c10 {
+	clock-frequency = <400000>;
+
+	status = "okay";
+
+	haptics@5a {
+		compatible = "awinic,aw8624";
+		reg = <0x5a>;
+		interrupts-extended = <&tlmm 53 IRQ_TYPE_EDGE_FALLING>;
+		reset-gpios = <&tlmm 49 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&haptics_int_default>, <&haptics_reset_default>;
+		pinctrl-names = "default";
+	};
+};
+
 &i2c7 {
 	/* 400 kHz as downstream; DSP firmware is written in ~20 KiB blocks */
 	clock-frequency = <400000>;
@@ -988,6 +1003,7 @@
 		#sound-dai-cells = <1>;
 	};
 };
+
 
 &mdss {
 	status = "okay";
@@ -1507,6 +1523,21 @@
 
 &tlmm {
 	gpio-reserved-ranges = <13 4>, <45 2>, <56 2>;
+
+	haptics_int_default: haptics-int-default-state {
+		pins = "gpio53";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+		input-enable;
+	};
+
+	haptics_reset_default: haptics-reset-default-state {
+		pins = "gpio49";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
 
 	spk_amp_int_default: spk-amp-int-default-state {
 		pins = "gpio12";
