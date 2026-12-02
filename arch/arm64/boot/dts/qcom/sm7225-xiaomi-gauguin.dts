@@ -19,6 +19,7 @@
 #include <dt-bindings/iio/qcom,spmi-vadc.h>
 #include <dt-bindings/input/input.h>
 #include <dt-bindings/leds/common.h>
+#include <dt-bindings/phy/phy-qcom-qusb2.h>
 #include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
 #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
 #include <dt-bindings/sound/qcom,q6asm.h>
@@ -1730,6 +1731,20 @@
 	vdd-supply = <&vreg_l18a>;
 	vdda-pll-supply = <&vreg_l2a>;
 	vdda-phy-dpdm-supply = <&vreg_l3a>;
+
+	/*
+	 * Tuning of the vendor kernel's host mode sequence (TUNE1 0x45,
+	 * PLL_BIAS_CONTROL_2 0x22, IMP_CTRL1 0x08, CHG_CTRL2 0x30). The
+	 * generic QUSB2 v2 table has no pre-emphasis, and high-speed devices
+	 * behind an OTG adapter fail to enumerate or drop out with it. The
+	 * HSTX trim matches this unit's fuse (QFPROM 0x780268 bits 25-27).
+	 */
+	qcom,imp-res-offset-value = <8>;
+	qcom,bias-ctrl-value = <0x22>;
+	qcom,charge-ctrl-value = <3>;
+	qcom,hstx-trim-value = <QUSB2_V2_HSTX_TRIM_21_6_MA>;
+	qcom,preemphasis-level = <QUSB2_V2_PREEMPHASIS_5_PERCENT>;
+	qcom,preemphasis-width = <QUSB2_V2_PREEMPHASIS_WIDTH_HALF_BIT>;
 
 	status = "okay";
 };
