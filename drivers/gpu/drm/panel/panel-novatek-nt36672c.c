@@ -31,7 +31,8 @@ static const struct regulator_bulk_data nt36672c_supplies[] = {
 };
 
 struct nt36672c_panel_desc {
-	const struct drm_display_mode *mode;
+	const struct drm_display_mode *modes;
+	unsigned int num_modes;
 	void (*on)(struct mipi_dsi_multi_context *dsi_ctx);
 	void (*off)(struct mipi_dsi_multi_context *dsi_ctx);
 };
@@ -193,23 +194,35 @@ static void tianma_j17_36_off(struct mipi_dsi_multi_context *dsi_ctx)
 	mipi_dsi_msleep(dsi_ctx, 70);
 }
 
-static const struct drm_display_mode tianma_j17_36_mode = {
-	.clock = (1080 + 50 + 12 + 40) * (2400 + 33 + 2 + 30) * 120 / 1000,
-	.hdisplay = 1080,
-	.hsync_start = 1080 + 50,
-	.hsync_end = 1080 + 50 + 12,
-	.htotal = 1080 + 50 + 12 + 40,
-	.vdisplay = 2400,
-	.vsync_start = 2400 + 33,
-	.vsync_end = 2400 + 33 + 2,
-	.vtotal = 2400 + 33 + 2 + 30,
-	.width_mm = 70,
-	.height_mm = 155,
-	.type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED,
+/*
+ * The vendor DT lists 120, 90 and 60 Hz with "dfps_immediate_porch_mode_vfp":
+ * the pixel clock stays the same and the vertical front porch is stretched,
+ * vtotal = 2465 * 120 / fps (no panel commands are sent on a switch).
+ */
+#define TIANMA_J17_36_MODE(vfp, type_flags) {				\
+	.clock = (1080 + 50 + 12 + 40) * (2400 + 33 + 2 + 30) * 120 / 1000,	\
+	.hdisplay = 1080,						\
+	.hsync_start = 1080 + 50,					\
+	.hsync_end = 1080 + 50 + 12,					\
+	.htotal = 1080 + 50 + 12 + 40,					\
+	.vdisplay = 2400,						\
+	.vsync_start = 2400 + (vfp),					\
+	.vsync_end = 2400 + (vfp) + 2,					\
+	.vtotal = 2400 + (vfp) + 2 + 30,				\
+	.width_mm = 70,							\
+	.height_mm = 155,						\
+	.type = DRM_MODE_TYPE_DRIVER | (type_flags),			\
+}
+
+static const struct drm_display_mode tianma_j17_36_modes[] = {
+	TIANMA_J17_36_MODE(33, DRM_MODE_TYPE_PREFERRED),	/* 120 Hz */
+	TIANMA_J17_36_MODE(854, 0),				/* 90 Hz */
+	TIANMA_J17_36_MODE(2498, 0),				/* 60 Hz */
 };
 
 static const struct nt36672c_panel_desc tianma_j17_36_desc = {
-	.mode = &tianma_j17_36_mode,
+	.modes = tianma_j17_36_modes,
+	.num_modes = ARRAY_SIZE(tianma_j17_36_modes),
 	.on = tianma_j17_36_on,
 	.off = tianma_j17_36_off,
 };
@@ -267,8 +280,22 @@ static int nt36672c_get_modes(struct drm_panel *panel,
 			      struct drm_connector *connector)
 {
 	struct nt36672c *ctx = to_nt36672c(panel);
+	struct drm_display_mode *mode;
+	unsigned int i;
 
-	return drm_connector_helper_get_modes_fixed(connector, ctx->desc->mode);
+	for (i = 0; i < ctx->desc->num_modes; i++) {
+		mode = drm_mode_duplicate(connector->dev, &ctx->desc->modes[i]);
+		if (!mode)
+			return -ENOMEM;
+
+		drm_mode_set_name(mode);
+		drm_mode_probed_add(connector, mode);
+	}
+
+	connector->display_info.width_mm = ctx->desc->modes[0].width_mm;
+	connector->display_info.height_mm = ctx->desc->modes[0].height_mm;
+
+	return ctx->desc->num_modes;
 }
 
 static const struct drm_panel_funcs nt36672c_panel_funcs = {
@@ -325,7 +352,7 @@ static int nt36672c_probe(struct mipi_dsi_device *dsi)
 	ctx->dsc.dsc_version_minor = 1;
 	ctx->dsc.slice_height = 20;
 	ctx->dsc.slice_width = 540;
-	ctx->dsc.slice_count = ctx->desc->mode->hdisplay / ctx->dsc.slice_width;
+	ctx->dsc.slice_count = ctx->desc->modes[0].hdisplay / ctx->dsc.slice_width;
 	ctx->dsc.bits_per_component = 8;
 	ctx->dsc.bits_per_pixel = 8 << 4; /* 4 fractional bits */
 	ctx->dsc.block_pred_enable = true;
