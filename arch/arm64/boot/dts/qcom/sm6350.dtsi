@@ -1091,6 +1091,26 @@
 				status = "disabled";
 			};
 
+			spi9: spi@98c000 {
+				compatible = "qcom,geni-spi";
+				reg = <0x0 0x0098c000 0x0 0x4000>;
+				clock-names = "se";
+				clocks = <&gcc GCC_QUPV3_WRAP1_S3_CLK>;
+				pinctrl-names = "default";
+				pinctrl-0 = <&qup_spi9_default>;
+				interrupts = <GIC_SPI 356 IRQ_TYPE_LEVEL_HIGH>;
+				dmas = <&gpi_dma1 0 3 QCOM_GPI_SPI>,
+				       <&gpi_dma1 1 3 QCOM_GPI_SPI>;
+				dma-names = "tx", "rx";
+				#address-cells = <1>;
+				#size-cells = <0>;
+				interconnects = <&clk_virt MASTER_QUP_CORE_1 0 &clk_virt SLAVE_QUP_CORE_1 0>,
+						<&gem_noc MASTER_AMPSS_M0 0 &config_noc SLAVE_QUP_1 0>,
+						<&aggre2_noc MASTER_QUP_1 0 &clk_virt SLAVE_EBI_CH0 0>;
+				interconnect-names = "qup-core", "qup-config", "qup-memory";
+				status = "disabled";
+			};
+
 			i2c10: i2c@990000 {
 				compatible = "qcom,geni-i2c";
 				reg = <0x0 0x00990000 0x0 0x4000>;
@@ -2867,6 +2887,13 @@
 					drive-strength = <10>;
 					bias-pull-up;
 				};
+			};
+
+			qup_spi9_default: qup-spi9-default-state {
+				pins = "gpio25", "gpio26";
+				function = "qup13_f1";
+				drive-strength = <2>;
+				bias-disable;
 			};
 
 			qup_uart9_default: qup-uart9-default-state {
