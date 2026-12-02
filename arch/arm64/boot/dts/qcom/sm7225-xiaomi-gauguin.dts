@@ -465,14 +465,6 @@
 		};
 	};
 
-	/* Dummy regulator until PM6150L has LCDB (panel lab/ibb) support */
-	lcdb_dummy: regulator-lcdb-dummy {
-		compatible = "regulator-fixed";
-		regulator-name = "lcdb_dummy";
-		regulator-min-microvolt = <5500000>;
-		regulator-max-microvolt = <5500000>;
-	};
-
 	/*
 	 * The PMK8350 SDAM reboot reason register is not writable from the APPS
 	 * (the SPMI arbiter rejects sid 6 addr 0x7148); the PM6350 PON
@@ -1012,8 +1004,8 @@
 		reset-gpios = <&pm6150l_gpios 9 GPIO_ACTIVE_LOW>;
 
 		vddio-supply = <&vreg_l1e>;
-		vsp-supply = <&lcdb_dummy>;
-		vsn-supply = <&lcdb_dummy>;
+		vsp-supply = <&pm6150l_lcdb>;
+		vsn-supply = <&pm6150l_lcdb>;
 
 		port {
 			panel_in: endpoint {
@@ -1131,6 +1123,14 @@
 		function = PMIC_GPIO_FUNC_NORMAL;
 		bias-high-impedance;
 	};
+};
+
+&pm6150l_lcdb {
+	/* Panel bias (lab/ibb), voltages as set by the bootloader */
+	regulator-name = "lcdb";
+	regulator-boot-on;
+
+	status = "okay";
 };
 
 &pm6150l_wled {
