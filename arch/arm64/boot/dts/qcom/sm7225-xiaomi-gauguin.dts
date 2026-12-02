@@ -1489,6 +1489,11 @@
 		panel = <&panel>;
 		firmware-name = "novatek_nt36672c_j17_fw01.bin";
 
+		/* Panel supplies, held for double tap to wake */
+		vdd-supply = <&pm6150l_lcdb>;
+		vio-supply = <&vreg_l1e>;
+		wakeup-source;
+
 		touchscreen-size-x = <1080>;
 		touchscreen-size-y = <2400>;
 	};
