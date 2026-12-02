@@ -1261,14 +1261,31 @@
 		compatible = "usb-c-connector";
 
 		/*
-		 * No charger driver yet: sink only, no USB PD (as on FP4).
-		 * Data role switching is not wired up; dwc3 stays peripheral.
+		 * Dual role for USB OTG: the port sources VBUS through
+		 * pm7250b_vbus and switches dwc3 to host when a sink (OTG
+		 * adapter) is attached. Prefer the sink role against other
+		 * dual-role ports. No USB PD (as on FP4).
 		 */
-		power-role = "sink";
-		data-role = "device";
+		power-role = "dual";
+		data-role = "dual";
+		try-power-role = "sink";
 		self-powered;
 		typec-power-opmode = "default";
 		pd-disable;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			/* USB 2.0 only, see usb_1_dwc3 */
+			port@0 {
+				reg = <0>;
+
+				pm7250b_hs_in: endpoint {
+					remote-endpoint = <&usb_1_dwc3_hs_out>;
+				};
+			};
+		};
 	};
 };
 
@@ -1699,12 +1716,14 @@
 &usb_1_dwc3 {
 	/* Downstream keeps the QMP PHY disabled and runs the port at USB 2.0 */
 	maximum-speed = "high-speed";
-	dr_mode = "peripheral";
+	dr_mode = "otg";
 
 	phys = <&usb_1_hsphy>;
 	phy-names = "usb2-phy";
+};
 
-	/delete-property/ usb-role-switch;
+&usb_1_dwc3_hs_out {
+	remote-endpoint = <&pm7250b_hs_in>;
 };
 
 &usb_1_hsphy {
