@@ -1339,7 +1339,10 @@ static int __maybe_unused nt36xxx_internal_pm_suspend(struct device *dev)
 	/* adding the mutex is to protect concurrent with download_task */
 	mutex_lock(&ts->lock);
 	if (ts->mmap[MMAP_EVENT_BUF_ADDR]) {
-		ret = regmap_write(ts->regmap, ts->mmap[MMAP_EVENT_BUF_ADDR], NT36XXX_CMD_ENTER_SLEEP);
+		u8 cmd = NT36XXX_CMD_ENTER_SLEEP;
+
+		ret = regmap_raw_write(ts->regmap, ts->mmap[MMAP_EVENT_BUF_ADDR] |
+				       NT36XXX_EVT_HOST_CMD, &cmd, 1);
 	}
 
 	if (ret)
