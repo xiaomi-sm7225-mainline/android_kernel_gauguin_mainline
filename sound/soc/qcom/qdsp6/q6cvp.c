@@ -45,7 +45,8 @@
 
 #define VOC_SET_MEDIA_FORMAT_PARAM_TOKEN		2
 
-#define VSS_NUM_CHANNELS_MAX 8
+/* Size of the channel maps in the CVD parameters, as the firmware expects */
+#define VSS_NUM_CHANNELS_MAX 32
 
 struct vss_ivocproc_cmd_create_full_control_session_v2_cmd {
 	struct apr_hdr hdr;
@@ -218,6 +219,8 @@ int q6cvp_send_channel_info(struct q6voice_session *cvp, bool is_tx)
 {
 	struct vss_icommon_cmd_set_param_v2_cmd cmd;
 
+	memset(&cmd, 0, sizeof(cmd));
+
 	cmd.hdr.pkt_size = offsetof(struct vss_icommon_cmd_set_param_v2_cmd, param_data.channel_info)
 			 + sizeof(struct vss_param_vocproc_dev_channel_info);
 	cmd.hdr.opcode = VSS_ICOMMON_CMD_SET_PARAM_V2;
@@ -249,6 +252,8 @@ EXPORT_SYMBOL_GPL(q6cvp_send_channel_info);
 int q6cvp_send_media_format(struct q6voice_session *cvp, int port_id, bool is_tx)
 {
 	struct vss_icommon_cmd_set_param_v2_cmd cmd;
+
+	memset(&cmd, 0, sizeof(cmd));
 
 	cmd.hdr.pkt_size = offsetof(struct vss_icommon_cmd_set_param_v2_cmd, param_data.media_format_info)
 			 + sizeof(struct vss_param_endpoint_media_format_info);
