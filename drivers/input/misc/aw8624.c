@@ -4,17 +4,27 @@
  *
  * Plays FF_RUMBLE effects in the chip's closed-loop continuous (CONT) mode,
  * which tracks the resonance of the actuator and needs no waveform data.
+ *
+ * Short effects (clicks, ticks) are FF_PERIODIC effects with an FF_CUSTOM
+ * waveform: custom_data[0] is the index of a waveform in the chip's SRAM,
+ * loaded from the board's waveform firmware on first use, and the magnitude
+ * sets the playback gain.
  */
 
 #include <linux/bitfield.h>
 #include <linux/bits.h>
 #include <linux/delay.h>
+#include <linux/firmware.h>
 #include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
 #include <linux/input.h>
 #include <linux/interrupt.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/regmap.h>
+#include <linux/slab.h>
+#include <linux/unaligned.h>
+#include <linux/workqueue.h>
 
 #define AW8624_ID_REG			0x00
 #define AW8624_CHIP_ID			0x24
@@ -38,6 +48,14 @@
 #define AW8624_GO_REG			0x05
 #define AW8624_GO			BIT(0)
 
+#define AW8624_WAVSEQ1_REG		0x07
+#define AW8624_WAVSEQ2_REG		0x08
+#define AW8624_WAVLOOP1_REG		0x0f
+#define AW8624_WAVLOOP1_SEQ1		GENMASK(7, 4)
+
+#define AW8624_BASE_ADDRH_REG		0x21
+#define AW8624_BASE_ADDRL_REG		0x22
+
 #define AW8624_DATCTRL_REG		0x2b
 #define AW8624_DATCTRL_FC		GENMASK(7, 6)
 #define AW8624_DATCTRL_LPF		BIT(5)
@@ -53,8 +71,13 @@
 #define AW8624_WAVECTRL_NUM_OV_DRIVER	GENMASK(7, 4)
 
 #define AW8624_SW_BRAKE_REG		0x39
+#define AW8624_DATDBG_REG		0x3b
 #define AW8624_PRLVL_REG		0x3e
 #define AW8624_PRLVL_EN			BIT(7)
+
+#define AW8624_RAMADDRH_REG		0x40
+#define AW8624_RAMADDRL_REG		0x41
+#define AW8624_RAMDATA_REG		0x42
 
 #define AW8624_GLB_STATE_REG		0x47
 #define AW8624_GLB_STATE_MASK		GENMASK(3, 0)
@@ -109,19 +132,58 @@
 /* 35 * 171 us = 5.985 ms without zero crossing */
 #define AW8624_TIME_NZC			0x23
 
+/*
+ * Waveform firmware: big-endian 16-bit sum of all following bytes, big-endian
+ * 16-bit SRAM base address, then the SRAM image written from that address: a
+ * version byte followed by a table of big-endian {start, end} sample
+ * addresses, one entry per waveform, and the 8-bit signed samples.
+ */
+#define AW8624_FW_NAME			"aw8624_haptic.bin"
+#define AW8624_FW_HDR_LEN		4
+#define AW8624_MAX_WAVES		127
+/* RAM playback runs at 24 kHz */
+#define AW8624_RAM_RATE_HZ		24000
+/* Time allowed for the brake after a RAM waveform */
+#define AW8624_RAM_BRAKE_MS		30
+/* Unity playback gain */
+#define AW8624_GAIN_MAX			0x80
+
+#define AW8624_FF_EFFECTS		16
+
+struct aw8624_effect {
+	unsigned int wave;	/* 0: CONT mode rumble */
+	unsigned int gain;	/* 0: silent */
+	unsigned int length_ms;	/* 0: until stopped */
+};
+
 struct aw8624 {
 	struct device *dev;
 	struct regmap *regmap;
 	struct input_dev *input;
 	struct gpio_desc *reset_gpio;
 	struct work_struct play_work;
-	bool running;
+	struct delayed_work stop_work;
+	struct mutex lock;	/* serialises playback and the SRAM load */
+
+	struct aw8624_effect effects[AW8624_FF_EFFECTS];
+	int play_id;		/* effect to play, -1: stop; under the input event_lock */
+
+	bool fw_loaded;
+	unsigned int num_waves;
+	u16 wave_len[AW8624_MAX_WAVES + 1];	/* in samples, by index */
 };
+
+static bool aw8624_noinc_reg(struct device *dev, unsigned int reg)
+{
+	return reg == AW8624_RAMDATA_REG;
+}
 
 static const struct regmap_config aw8624_regmap_config = {
 	.reg_bits = 8,
 	.val_bits = 8,
 	.max_register = AW8624_MAX_REG,
+	.writeable_noinc_reg = aw8624_noinc_reg,
+	.readable_noinc_reg = aw8624_noinc_reg,
 	.cache_type = REGCACHE_NONE,
 };
 
@@ -207,33 +269,265 @@ static int aw8624_play_cont(struct aw8624 *aw)
 	return regmap_set_bits(aw->regmap, AW8624_GO_REG, AW8624_GO);
 }
 
+static int aw8624_play_ram(struct aw8624 *aw, unsigned int wave,
+			   unsigned int gain)
+{
+	unsigned int val;
+	int err;
+
+	err = aw8624_stop(aw);
+	if (err)
+		return err;
+
+	err = regmap_update_bits(aw->regmap, AW8624_SYSCTRL_REG,
+				 AW8624_SYSCTRL_PLAY_MODE | AW8624_SYSCTRL_STANDBY,
+				 FIELD_PREP(AW8624_SYSCTRL_PLAY_MODE,
+					    AW8624_SYSCTRL_PLAY_MODE_RAM));
+	if (err)
+		return err;
+
+	err = regmap_read(aw->regmap, AW8624_SYSINT_REG, &val);
+	if (!err)
+		err = regmap_write(aw->regmap, AW8624_WAVSEQ1_REG, wave);
+	if (!err)
+		err = regmap_write(aw->regmap, AW8624_WAVSEQ2_REG, 0);
+	if (!err)
+		err = regmap_clear_bits(aw->regmap, AW8624_WAVLOOP1_REG,
+					AW8624_WAVLOOP1_SEQ1);
+	if (!err)
+		err = regmap_write(aw->regmap, AW8624_DATDBG_REG, gain);
+	if (err)
+		return err;
+
+	return regmap_set_bits(aw->regmap, AW8624_GO_REG, AW8624_GO);
+}
+
+static int aw8624_parse_waves(struct aw8624 *aw, const u8 *ram, size_t len,
+			      unsigned int base)
+{
+	unsigned int first, start, end, i, n;
+
+	/* The table ends where the first waveform starts */
+	if (len < 5)
+		return -EINVAL;
+	first = get_unaligned_be16(ram + 1);
+	if (first < base + 5 || first >= base + len)
+		return -EINVAL;
+	n = (first - base - 1) / 4;
+	if (n > AW8624_MAX_WAVES)
+		return -EINVAL;
+
+	for (i = 0; i < n; i++) {
+		start = get_unaligned_be16(ram + 1 + 4 * i);
+		end = get_unaligned_be16(ram + 3 + 4 * i);
+		if (start < first || end < start || end >= base + len)
+			return -EINVAL;
+		aw->wave_len[i + 1] = end - start + 1;
+	}
+	aw->num_waves = n;
+
+	return 0;
+}
+
+static int aw8624_load_fw(struct aw8624 *aw)
+{
+	const struct firmware *fw;
+	unsigned int base;
+	size_t len, i;
+	u16 sum = 0;
+	u8 *buf;
+	int err, ret;
+
+	if (aw->fw_loaded)
+		return 0;
+
+	err = request_firmware(&fw, AW8624_FW_NAME, aw->dev);
+	if (err)
+		return err;
+
+	err = -EINVAL;
+	if (fw->size <= AW8624_FW_HDR_LEN) {
+		dev_err(aw->dev, "%s is too short\n", AW8624_FW_NAME);
+		goto out;
+	}
+	for (i = 2; i < fw->size; i++)
+		sum += fw->data[i];
+	if (sum != get_unaligned_be16(fw->data)) {
+		dev_err(aw->dev, "%s: bad checksum\n", AW8624_FW_NAME);
+		goto out;
+	}
+
+	base = get_unaligned_be16(fw->data + 2);
+	len = fw->size - AW8624_FW_HDR_LEN;
+	err = aw8624_parse_waves(aw, fw->data + AW8624_FW_HDR_LEN, len, base);
+	if (err) {
+		dev_err(aw->dev, "%s: bad waveform table\n", AW8624_FW_NAME);
+		goto out;
+	}
+
+	buf = kmalloc(len, GFP_KERNEL);
+	if (!buf) {
+		err = -ENOMEM;
+		goto out;
+	}
+
+	err = aw8624_stop(aw);
+	if (!err)
+		err = regmap_set_bits(aw->regmap, AW8624_SYSCTRL_REG,
+				      AW8624_SYSCTRL_RAMINIT);
+	if (err)
+		goto out_free;
+
+	err = regmap_write(aw->regmap, AW8624_BASE_ADDRH_REG, base >> 8);
+	if (!err)
+		err = regmap_write(aw->regmap, AW8624_BASE_ADDRL_REG, base & 0xff);
+	if (!err)
+		err = regmap_write(aw->regmap, AW8624_RAMADDRH_REG, base >> 8);
+	if (!err)
+		err = regmap_write(aw->regmap, AW8624_RAMADDRL_REG, base & 0xff);
+	/* The SRAM address increments with each data byte */
+	if (!err)
+		err = regmap_noinc_write(aw->regmap, AW8624_RAMDATA_REG,
+					 fw->data + AW8624_FW_HDR_LEN, len);
+
+	/* Read the image back to make sure it is complete */
+	if (!err)
+		err = regmap_write(aw->regmap, AW8624_RAMADDRH_REG, base >> 8);
+	if (!err)
+		err = regmap_write(aw->regmap, AW8624_RAMADDRL_REG, base & 0xff);
+	if (!err)
+		err = regmap_noinc_read(aw->regmap, AW8624_RAMDATA_REG, buf, len);
+	if (!err && memcmp(buf, fw->data + AW8624_FW_HDR_LEN, len)) {
+		dev_err(aw->dev, "SRAM verification failed\n");
+		err = -EIO;
+	}
+
+	ret = regmap_clear_bits(aw->regmap, AW8624_SYSCTRL_REG,
+				AW8624_SYSCTRL_RAMINIT);
+	if (!err)
+		err = ret;
+	if (!err) {
+		aw->fw_loaded = true;
+		dev_info(aw->dev, "loaded %u waveforms (%zu bytes at 0x%04x)\n",
+			 aw->num_waves, len, base);
+	}
+
+out_free:
+	kfree(buf);
+out:
+	release_firmware(fw);
+	return err;
+}
+
 static void aw8624_play_work(struct work_struct *work)
 {
 	struct aw8624 *aw = container_of(work, struct aw8624, play_work);
-	int err;
+	struct aw8624_effect effect = { };
+	struct input_dev *input = aw->input;
+	int err, id;
 
-	if (aw->running)
-		err = aw8624_play_cont(aw);
-	else
+	spin_lock_irq(&input->event_lock);
+	id = aw->play_id;
+	spin_unlock_irq(&input->event_lock);
+
+	guard(mutex)(&aw->lock);
+
+	cancel_delayed_work(&aw->stop_work);
+
+	if (id >= 0)
+		effect = aw->effects[id];
+	if (!effect.gain) {
 		err = aw8624_stop(aw);
+		goto out;
+	}
 
+	if (effect.wave)
+		err = aw8624_play_ram(aw, effect.wave, effect.gain);
+	else
+		err = aw8624_play_cont(aw);
+	if (!err && effect.length_ms)
+		schedule_delayed_work(&aw->stop_work,
+				      msecs_to_jiffies(effect.length_ms));
+
+out:
 	if (err)
 		dev_err(aw->dev, "failed to %s playback: %d\n",
-			aw->running ? "start" : "stop", err);
+			id < 0 ? "stop" : "start", err);
 }
 
-static int aw8624_play_effect(struct input_dev *input, void *data,
-			      struct ff_effect *effect)
+static void aw8624_stop_work(struct work_struct *work)
+{
+	struct aw8624 *aw = container_of(to_delayed_work(work), struct aw8624,
+					 stop_work);
+	int err;
+
+	guard(mutex)(&aw->lock);
+
+	err = aw8624_stop(aw);
+	if (err)
+		dev_err(aw->dev, "failed to stop playback: %d\n", err);
+}
+
+static int aw8624_upload(struct input_dev *input, struct ff_effect *effect,
+			 struct ff_effect *old)
 {
 	struct aw8624 *aw = input_get_drvdata(input);
-	bool running = effect->u.rumble.strong_magnitude ||
-		       effect->u.rumble.weak_magnitude;
+	struct aw8624_effect e = { .length_ms = effect->replay.length };
+	s16 wave;
+	int err;
 
-	/* The drive level is fixed; only start and stop */
-	if (aw->running == running)
-		return 0;
+	switch (effect->type) {
+	case FF_RUMBLE:
+		/* The drive level is fixed */
+		e.gain = effect->u.rumble.strong_magnitude ||
+			 effect->u.rumble.weak_magnitude;
+		break;
 
-	aw->running = running;
+	case FF_PERIODIC:
+		if (effect->u.periodic.waveform != FF_CUSTOM ||
+		    effect->u.periodic.custom_len < 1)
+			return -EINVAL;
+		if (copy_from_user(&wave, effect->u.periodic.custom_data,
+				   sizeof(wave)))
+			return -EFAULT;
+
+		scoped_guard(mutex, &aw->lock) {
+			err = aw8624_load_fw(aw);
+			if (err) {
+				dev_err(aw->dev, "failed to load %s: %d\n",
+					AW8624_FW_NAME, err);
+				return err;
+			}
+			if (wave < 1 || wave > aw->num_waves ||
+			    aw->wave_len[wave] <= 1)
+				return -EINVAL;
+			if (!e.length_ms)
+				e.length_ms = DIV_ROUND_UP(aw->wave_len[wave] * 1000,
+							   AW8624_RAM_RATE_HZ) +
+					      AW8624_RAM_BRAKE_MS;
+		}
+
+		e.wave = wave;
+		e.gain = DIV_ROUND_CLOSEST(abs(effect->u.periodic.magnitude) *
+					   AW8624_GAIN_MAX, 0x7fff);
+		break;
+
+	default:
+		return -EINVAL;
+	}
+
+	guard(mutex)(&aw->lock);
+	aw->effects[effect->id] = e;
+
+	return 0;
+}
+
+static int aw8624_playback(struct input_dev *input, int effect_id, int value)
+{
+	struct aw8624 *aw = input_get_drvdata(input);
+
+	/* Called with the input event_lock held */
+	aw->play_id = value ? effect_id : -1;
 	schedule_work(&aw->play_work);
 
 	return 0;
@@ -244,7 +538,9 @@ static void aw8624_close(struct input_dev *input)
 	struct aw8624 *aw = input_get_drvdata(input);
 
 	cancel_work_sync(&aw->play_work);
-	aw->running = false;
+	cancel_delayed_work_sync(&aw->stop_work);
+
+	guard(mutex)(&aw->lock);
 	aw8624_stop(aw);
 }
 
@@ -349,7 +645,12 @@ static int aw8624_probe(struct i2c_client *client)
 		return -ENOMEM;
 
 	aw->dev = dev;
+	aw->play_id = -1;
 	INIT_WORK(&aw->play_work, aw8624_play_work);
+	INIT_DELAYED_WORK(&aw->stop_work, aw8624_stop_work);
+	err = devm_mutex_init(dev, &aw->lock);
+	if (err)
+		return err;
 
 	aw->regmap = devm_regmap_init_i2c(client, &aw8624_regmap_config);
 	if (IS_ERR(aw->regmap))
@@ -390,10 +691,15 @@ static int aw8624_probe(struct i2c_client *client)
 	aw->input->close = aw8624_close;
 	input_set_drvdata(aw->input, aw);
 	input_set_capability(aw->input, EV_FF, FF_RUMBLE);
+	input_set_capability(aw->input, EV_FF, FF_PERIODIC);
+	input_set_capability(aw->input, EV_FF, FF_CUSTOM);
 
-	err = input_ff_create_memless(aw->input, NULL, aw8624_play_effect);
+	err = input_ff_create(aw->input, AW8624_FF_EFFECTS);
 	if (err)
 		return dev_err_probe(dev, err, "failed to create the FF device\n");
+
+	aw->input->ff->upload = aw8624_upload;
+	aw->input->ff->playback = aw8624_playback;
 
 	err = input_register_device(aw->input);
 	if (err)
