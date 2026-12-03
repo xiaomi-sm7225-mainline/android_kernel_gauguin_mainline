@@ -1450,11 +1450,11 @@
 		};
 	};
 
-	cs-voice-dai-link {
-		link-name = "CS-Voice";
+	voicemmode1-dai-link {
+		link-name = "VoiceMMode1";
 
 		cpu {
-			sound-dai = <&q6voicedai CS_VOICE>;
+			sound-dai = <&q6voicedai VOICEMMODE1>;
 		};
 	};
 
