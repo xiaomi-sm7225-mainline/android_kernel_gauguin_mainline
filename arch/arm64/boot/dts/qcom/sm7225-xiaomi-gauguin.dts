@@ -1005,6 +1005,26 @@
 	};
 };
 
+&i2c8 {
+	/* 400 kHz as downstream (geni default there) */
+	clock-frequency = <400000>;
+
+	status = "okay";
+
+	/* NXP SN100; raw NCI for the NXP HAL, wiring as downstream (nq@28) */
+	nfc@28 {
+		compatible = "nxp,sn100-i2c";
+		reg = <0x28>;
+		interrupts-extended = <&tlmm 9 IRQ_TYPE_LEVEL_HIGH>;
+		irq-gpios = <&tlmm 9 GPIO_ACTIVE_HIGH>;
+		ven-gpios = <&tlmm 6 GPIO_ACTIVE_HIGH>;
+		firmware-gpios = <&tlmm 8 GPIO_ACTIVE_HIGH>;
+		clkreq-gpios = <&tlmm 7 GPIO_ACTIVE_HIGH>;
+		pinctrl-0 = <&nfc_int_default>, <&nfc_en_default>,
+			    <&nfc_clkreq_default>;
+		pinctrl-names = "default";
+	};
+};
 
 &mdss {
 	status = "okay";
@@ -1605,6 +1625,29 @@
 		function = "gpio";
 		drive-strength = <16>;
 		bias-pull-up;
+	};
+
+	nfc_int_default: nfc-int-default-state {
+		pins = "gpio9";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+		input-enable;
+	};
+
+	nfc_en_default: nfc-en-default-state {
+		pins = "gpio6", "gpio8";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	nfc_clkreq_default: nfc-clkreq-default-state {
+		pins = "gpio7";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+		input-enable;
 	};
 
 	qup_uart1_sleep_cts: qup-uart1-sleep-cts-state {
