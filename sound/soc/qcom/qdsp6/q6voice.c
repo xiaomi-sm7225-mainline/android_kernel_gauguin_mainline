@@ -51,6 +51,7 @@ static struct q6voice_session *session_create_v3(enum q6voice_path_type type,
 						 u32 tx_topo, u32 rx_topo)
 {
 	struct q6voice_session *cvp;
+	int ret;
 
 	cvp = q6cvp_session_create_v3(type, tx_port, rx_port, tx_topo, rx_topo);
 	if (cvp == NULL)
@@ -63,6 +64,14 @@ static struct q6voice_session *session_create_v3(enum q6voice_path_type type,
 	q6cvp_send_media_format(cvp, tx_port, true);
 
 	q6cvp_topology_commit(cvp);
+
+	/* The Rx device ports are stereo (see q6cvp_send_channel_info()) */
+	ret = q6cvp_send_rx_channel_mixer(cvp);
+	if (ret)
+		pr_warn("q6voice: Rx channel mixer: %d\n", ret);
+	ret = q6cvp_send_rx_mfc_config(cvp, 2, 48000);
+	if (ret)
+		pr_warn("q6voice: Rx MFC config: %d\n", ret);
 
 	return cvp;
 }

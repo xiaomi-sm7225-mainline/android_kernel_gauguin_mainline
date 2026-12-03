@@ -43,6 +43,10 @@
 #define VSS_PARAM_RX_PORT_ENDPOINT_MEDIA_INFO		0x00013254
 #define VSS_PARAM_TX_PORT_ENDPOINT_MEDIA_INFO		0x00013253
 
+#define AUDPROC_MODULE_ID_MFC				0x00010912
+#define AUDPROC_PARAM_ID_MFC_OUTPUT_MEDIA_FORMAT	0x00010913
+#define AUDPROC_CHMIXER_PARAM_ID_COEFF			0x00010342
+
 #define VOC_SET_MEDIA_FORMAT_PARAM_TOKEN		2
 
 /* Size of the channel maps in the CVD parameters, as the firmware expects */
@@ -123,6 +127,25 @@ struct vss_param_vocproc_dev_channel_info {
 	u8 channel_mapping[VSS_NUM_CHANNELS_MAX];
 } __packed;
 
+/* Channel mixer of the vocproc's media format converter: mono in, 2 out */
+struct vss_param_channel_mixer_info {
+	u32 index;
+	u16 num_output_channels;
+	u16 num_input_channels;
+	u16 out_channel_map[2];
+	u16 in_channel_map[1];
+	u16 channel_weight_coeff[2][1];	/* Q14 */
+	u16 reserved;
+} __packed;
+
+/* Output media format of the vocproc's media format converter (Rx) */
+struct vss_param_mfc_config_info {
+	u32 sample_rate;
+	u16 bits_per_sample;
+	u16 num_channels;
+	u16 channel_type[VSS_NUM_CHANNELS_MAX];
+} __packed;
+
 struct vss_icommon_param_data {
 	u32 module_id;
 	u32 param_id;
@@ -132,6 +155,8 @@ struct vss_icommon_param_data {
 	union {
 		struct vss_param_endpoint_media_format_info media_format_info;
 		struct vss_param_vocproc_dev_channel_info channel_info;
+		struct vss_param_channel_mixer_info ch_mixer_info;
+		struct vss_param_mfc_config_info mfc_config_info;
 	};
 } __packed;
 
@@ -285,6 +310,75 @@ int q6cvp_send_media_format(struct q6voice_session *cvp, int port_id, bool is_tx
 	return q6voice_common_send(cvp, &cmd.hdr);
 }
 EXPORT_SYMBOL_GPL(q6cvp_send_media_format);
+
+/*
+ * The vocproc's Rx output is mono. For a device with more channels, the
+ * media format converter after it needs a channel mixer (mono to both
+ * front channels) and its output format; send both after the topology
+ * commit, as Qualcomm's driver does for CVD 2.x.
+ */
+int q6cvp_send_rx_channel_mixer(struct q6voice_session *cvp)
+{
+	struct vss_icommon_cmd_set_param_v2_cmd cmd;
+	struct vss_param_channel_mixer_info *mix = &cmd.param_data.ch_mixer_info;
+
+	memset(&cmd, 0, sizeof(cmd));
+
+	cmd.hdr.pkt_size = offsetof(struct vss_icommon_cmd_set_param_v2_cmd, param_data.ch_mixer_info)
+			 + sizeof(*mix);
+	cmd.hdr.opcode = VSS_ICOMMON_CMD_SET_PARAM_V2;
+
+	cmd.mem_size = offsetof(struct vss_icommon_param_data, ch_mixer_info) + sizeof(*mix);
+
+	cmd.param_data.module_id = AUDPROC_MODULE_ID_MFC;
+	cmd.param_data.param_id = AUDPROC_CHMIXER_PARAM_ID_COEFF;
+	cmd.param_data.param_size = sizeof(*mix);
+
+	mix->index = 0;
+	mix->num_output_channels = 2;
+	mix->num_input_channels = 1;
+	mix->out_channel_map[0] = PCM_CHANNEL_FL;
+	mix->out_channel_map[1] = PCM_CHANNEL_FR;
+	mix->in_channel_map[0] = PCM_CHANNEL_FL;
+	mix->channel_weight_coeff[0][0] = 1 << 14;
+	mix->channel_weight_coeff[1][0] = 1 << 14;
+
+	return q6voice_common_send(cvp, &cmd.hdr);
+}
+EXPORT_SYMBOL_GPL(q6cvp_send_rx_channel_mixer);
+
+int q6cvp_send_rx_mfc_config(struct q6voice_session *cvp, u16 num_channels,
+			     u32 sample_rate)
+{
+	struct vss_icommon_cmd_set_param_v2_cmd cmd;
+	struct vss_param_mfc_config_info *mfc = &cmd.param_data.mfc_config_info;
+	u8 map[PCM_MAX_NUM_CHANNEL];
+	int i;
+
+	memset(&cmd, 0, sizeof(cmd));
+
+	cmd.hdr.pkt_size = offsetof(struct vss_icommon_cmd_set_param_v2_cmd, param_data.mfc_config_info)
+			 + sizeof(*mfc);
+	cmd.hdr.opcode = VSS_ICOMMON_CMD_SET_PARAM_V2;
+
+	cmd.mem_size = offsetof(struct vss_icommon_param_data, mfc_config_info) + sizeof(*mfc);
+
+	cmd.param_data.module_id = AUDPROC_MODULE_ID_MFC;
+	cmd.param_data.param_id = AUDPROC_PARAM_ID_MFC_OUTPUT_MEDIA_FORMAT;
+	cmd.param_data.param_size = sizeof(*mfc);
+
+	mfc->sample_rate = sample_rate;
+	mfc->bits_per_sample = 16;
+	mfc->num_channels = num_channels;
+
+	/* u16 channel types, unlike the u8 maps elsewhere */
+	q6dsp_map_channels(map, num_channels);
+	for (i = 0; i < PCM_MAX_NUM_CHANNEL; i++)
+		mfc->channel_type[i] = map[i];
+
+	return q6voice_common_send(cvp, &cmd.hdr);
+}
+EXPORT_SYMBOL_GPL(q6cvp_send_rx_mfc_config);
 
 int q6cvp_topology_commit(struct q6voice_session *cvp)
 {
