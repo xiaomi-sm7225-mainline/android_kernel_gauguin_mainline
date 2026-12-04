@@ -164,6 +164,15 @@ config SND_SOC_QDSP6_Q6VOICE
 	depends on SND_SOC_QDSP6
 	select SND_SOC_QDSP6_Q6VOICE_DAI
 
+config SND_SOC_QDSP6_AFE_ULTRASOUND
+	tristate "QDSP6 AFE ultrasound engine client"
+	depends on SND_SOC_QDSP6
+	help
+	  Support for the Elliptic Labs ultrasound proximity engine that some
+	  ADSP firmwares run in an AFE port (seen on SM7225). Provides the
+	  engine's mixer controls and its data on /dev/elliptic0 and
+	  /dev/elliptic1 for the vendor sensor library.
+
 config SND_SOC_MSM8996
 	tristate "SoC Machine driver for MSM8996 and APQ8096 boards"
 	depends on QCOM_APR
