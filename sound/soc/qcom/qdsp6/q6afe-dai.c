@@ -6,6 +6,7 @@
 #include <linux/err.h>
 #include <linux/init.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/device.h>
 #include <linux/platform_device.h>
 #include <linux/slab.h>
@@ -33,13 +34,85 @@ struct q6afe_dai_sysclk {
 	int clk_attri;
 };
 
+/* RX and TX group of the primary to quinary TDM interfaces */
+#define Q6AFE_TDM_GROUPS	10
+
 struct q6afe_dai_data {
 	struct q6afe_port *port[AFE_PORT_MAX];
 	struct q6afe_port_config port_config[AFE_PORT_MAX];
 	bool is_port_started[AFE_PORT_MAX];
 	struct q6afe_dai_priv_data priv[AFE_PORT_MAX];
 	struct q6afe_dai_sysclk sysclk[AFE_PORT_MAX];
+	/* TDM ports described in the DT, members of their group device */
+	bool is_tdm_dt_port[AFE_PORT_MAX];
+	/* the port holds a reference on its TDM group device */
+	bool holds_tdm_group[AFE_PORT_MAX];
+	int tdm_group_users[Q6AFE_TDM_GROUPS];
+	struct mutex tdm_group_lock;
 };
+
+static int q6afe_tdm_group_index(u16 port_id)
+{
+	return ((port_id >> 4) & 0xf) * 2 + (port_id & 1);
+}
+
+/* Enable the TDM group device of a port before its first port starts */
+static int q6afe_tdm_group_get(struct snd_soc_dai *dai)
+{
+	struct q6afe_dai_data *dai_data = dev_get_drvdata(dai->dev);
+	u16 port_id = q6afe_get_port_id(dai->id);
+	u16 group_id = q6afe_tdm_group_id(port_id);
+	int idx = q6afe_tdm_group_index(port_id);
+	u16 ports[8];
+	int id, n = 0, ret = 0;
+
+	if (dai_data->holds_tdm_group[dai->id])
+		return 0;
+	if (idx >= Q6AFE_TDM_GROUPS)
+		return -EINVAL;
+
+	mutex_lock(&dai_data->tdm_group_lock);
+	if (dai_data->tdm_group_users[idx] == 0) {
+		for (id = PRIMARY_TDM_RX_0; id <= QUINARY_TDM_TX_7; id++) {
+			u16 pid;
+
+			if (!dai_data->is_tdm_dt_port[id] && id != dai->id)
+				continue;
+			pid = q6afe_get_port_id(id);
+			if (q6afe_tdm_group_id(pid) != group_id)
+				continue;
+			if (n == ARRAY_SIZE(ports))
+				break;
+			ports[n++] = pid;
+		}
+		ret = q6afe_tdm_group_enable(dai->dev, group_id, ports, n,
+				&dai_data->port_config[dai->id].tdm);
+	}
+	if (!ret) {
+		dai_data->tdm_group_users[idx]++;
+		dai_data->holds_tdm_group[dai->id] = true;
+	}
+	mutex_unlock(&dai_data->tdm_group_lock);
+
+	return ret;
+}
+
+/* Disable the TDM group device of a port after its last port stopped */
+static void q6afe_tdm_group_put(struct snd_soc_dai *dai)
+{
+	struct q6afe_dai_data *dai_data = dev_get_drvdata(dai->dev);
+	u16 port_id = q6afe_get_port_id(dai->id);
+	int idx = q6afe_tdm_group_index(port_id);
+
+	if (!dai_data->holds_tdm_group[dai->id])
+		return;
+
+	mutex_lock(&dai_data->tdm_group_lock);
+	dai_data->holds_tdm_group[dai->id] = false;
+	if (--dai_data->tdm_group_users[idx] == 0)
+		q6afe_tdm_group_disable(dai->dev, q6afe_tdm_group_id(port_id));
+	mutex_unlock(&dai_data->tdm_group_lock);
+}
 
 static int q6slim_hw_params(struct snd_pcm_substream *substream,
 			    struct snd_pcm_hw_params *params,
@@ -393,6 +466,14 @@ static void q6afe_dai_shutdown(struct snd_pcm_substream *substream,
 		dai_data->is_port_started[dai->id] = false;
 	}
 
+	switch (dai->id) {
+	case PRIMARY_TDM_RX_0 ... QUINARY_TDM_TX_7:
+		q6afe_tdm_group_put(dai);
+		break;
+	default:
+		break;
+	}
+
 	/*
 	 * Disable the clock set up for the port, after stopping it. The DSP
 	 * keeps LPASS powered for as long as such a clock is enabled.
@@ -446,6 +527,12 @@ static int q6afe_dai_prepare(struct snd_pcm_substream *substream,
 	case PRIMARY_TDM_RX_0 ... QUINARY_TDM_TX_7:
 		q6afe_tdm_port_prepare(dai_data->port[dai->id],
 					&dai_data->port_config[dai->id].tdm);
+		rc = q6afe_tdm_group_get(dai);
+		if (rc < 0) {
+			dev_err(dai->dev, "fail to enable TDM group of %x\n",
+				dai->id);
+			return rc;
+		}
 		break;
 	case WSA_CODEC_DMA_RX_0 ... RX_CODEC_DMA_RX_7:
 		q6afe_cdc_dma_port_prepare(dai_data->port[dai->id],
@@ -1094,6 +1181,7 @@ static void of_q6afe_parse_dai_data(struct device *dev,
 			break;
 		case PRIMARY_TDM_RX_0 ... QUINARY_TDM_TX_7:
 			priv = &data->priv[id];
+			data->is_tdm_dt_port[id] = true;
 			ret = of_property_read_u32(node, "qcom,tdm-sync-mode",
 						   &priv->sync_mode);
 			if (ret) {
@@ -1149,6 +1237,7 @@ static int q6afe_dai_dev_probe(struct platform_device *pdev)
 	if (!dai_data)
 		return -ENOMEM;
 
+	mutex_init(&dai_data->tdm_group_lock);
 	dev_set_drvdata(dev, dai_data);
 	of_q6afe_parse_dai_data(dev, dai_data);
 

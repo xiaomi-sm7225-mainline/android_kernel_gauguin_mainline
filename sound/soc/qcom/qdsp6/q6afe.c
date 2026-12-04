@@ -371,6 +371,12 @@
 #define AFE_CMD_RESP_NONE	1
 #define AFE_CLK_TOKEN		1024
 
+#define AFE_MODULE_GROUP_DEVICE			0x00010254
+#define AFE_PARAM_ID_GROUP_DEVICE_ENABLE	0x00010256
+#define AFE_PARAM_ID_GROUP_DEVICE_TDM_CONFIG	0x0001029E
+#define AFE_API_VERSION_GROUP_DEVICE_TDM_CONFIG	1
+#define AFE_GROUP_DEVICE_NUM_PORTS		8
+
 struct q6afe {
 	struct apr_device *apr;
 	struct device *dev;
@@ -511,6 +517,24 @@ struct afe_param_id_tdm_cfg {
 	u16	ctrl_sync_data_delay;
 	u16	slot_width;
 	u32	slot_mask;
+} __packed;
+
+struct afe_param_id_group_device_tdm_cfg {
+	u32	group_device_cfg_minor_version;
+	u16	group_id;
+	u16	reserved;
+	u16	port_id[AFE_GROUP_DEVICE_NUM_PORTS];
+	u32	num_channels;
+	u32	sample_rate;
+	u32	bit_width;
+	u16	nslots_per_frame;
+	u16	slot_width;
+	u32	slot_mask;
+} __packed;
+
+struct afe_param_id_group_device_enable {
+	u16	group_id;
+	u16	enable;
 } __packed;
 
 struct afe_param_id_cdc_dma_cfg {
@@ -1354,6 +1378,108 @@ void q6afe_slim_port_prepare(struct q6afe_port *port,
 
 }
 EXPORT_SYMBOL_GPL(q6afe_slim_port_prepare);
+
+/**
+ * q6afe_tdm_group_id() - Get the AFE group device id of a TDM port
+ *
+ * @port_id: AFE TDM port id
+ *
+ * All RX (or all TX) ports of one TDM interface form one group device.
+ */
+u16 q6afe_tdm_group_id(u16 port_id)
+{
+	return (port_id & 0xfff1) + 0x100;
+}
+EXPORT_SYMBOL_GPL(q6afe_tdm_group_id);
+
+/**
+ * q6afe_tdm_group_enable() - Configure and enable a TDM group device
+ *
+ * @dev: device of a q6afe client (a child of the q6afe device)
+ * @group_id: group device id, see q6afe_tdm_group_id()
+ * @port_ids: AFE port ids of the group members
+ * @num_ports: number of entries in @port_ids
+ * @cfg: TDM configuration shared by the group
+ *
+ * The DSP refuses to start a TDM port of a group that is not enabled, so
+ * this has to be called before the first port of the group is started.
+ */
+int q6afe_tdm_group_enable(struct device *dev, u16 group_id,
+			   const u16 *port_ids, int num_ports,
+			   const struct q6afe_tdm_cfg *cfg)
+{
+	struct q6afe *afe = dev_get_drvdata(dev->parent);
+	struct afe_param_id_group_device_tdm_cfg gcfg = {};
+	struct afe_param_id_group_device_enable genable = {};
+	int i, ret;
+
+	if (num_ports < 1 || num_ports > AFE_GROUP_DEVICE_NUM_PORTS)
+		return -EINVAL;
+
+	gcfg.group_device_cfg_minor_version =
+		AFE_API_VERSION_GROUP_DEVICE_TDM_CONFIG;
+	gcfg.group_id = group_id;
+	for (i = 0; i < num_ports; i++)
+		gcfg.port_id[i] = port_ids[i];
+	/* The group carries every slot of the frame, each port only its own */
+	gcfg.num_channels = cfg->nslots_per_frame;
+	gcfg.sample_rate = cfg->sample_rate;
+	gcfg.bit_width = cfg->slot_width;
+	gcfg.nslots_per_frame = cfg->nslots_per_frame;
+	gcfg.slot_width = cfg->slot_width;
+	gcfg.slot_mask = cfg->nslots_per_frame >= 32 ? ~0U :
+			 GENMASK(cfg->nslots_per_frame - 1, 0);
+
+	ret = q6afe_set_param(afe, NULL, &gcfg,
+			      AFE_PARAM_ID_GROUP_DEVICE_TDM_CONFIG,
+			      AFE_MODULE_GROUP_DEVICE, sizeof(gcfg),
+			      AFE_CLK_TOKEN);
+	if (ret) {
+		dev_err(afe->dev, "TDM group 0x%x config failed %d\n",
+			group_id, ret);
+		return ret;
+	}
+
+	genable.group_id = group_id;
+	genable.enable = 1;
+	ret = q6afe_set_param(afe, NULL, &genable,
+			      AFE_PARAM_ID_GROUP_DEVICE_ENABLE,
+			      AFE_MODULE_GROUP_DEVICE, sizeof(genable),
+			      AFE_CLK_TOKEN);
+	if (ret)
+		dev_err(afe->dev, "TDM group 0x%x enable failed %d\n",
+			group_id, ret);
+
+	return ret;
+}
+EXPORT_SYMBOL_GPL(q6afe_tdm_group_enable);
+
+/**
+ * q6afe_tdm_group_disable() - Disable a TDM group device
+ *
+ * @dev: device of a q6afe client (a child of the q6afe device)
+ * @group_id: group device id, see q6afe_tdm_group_id()
+ */
+int q6afe_tdm_group_disable(struct device *dev, u16 group_id)
+{
+	struct q6afe *afe = dev_get_drvdata(dev->parent);
+	struct afe_param_id_group_device_enable genable = {
+		.group_id = group_id,
+		.enable = 0,
+	};
+	int ret;
+
+	ret = q6afe_set_param(afe, NULL, &genable,
+			      AFE_PARAM_ID_GROUP_DEVICE_ENABLE,
+			      AFE_MODULE_GROUP_DEVICE, sizeof(genable),
+			      AFE_CLK_TOKEN);
+	if (ret)
+		dev_err(afe->dev, "TDM group 0x%x disable failed %d\n",
+			group_id, ret);
+
+	return ret;
+}
+EXPORT_SYMBOL_GPL(q6afe_tdm_group_disable);
 
 /**
  * q6afe_tdm_port_prepare() - Prepare tdm afe port.
