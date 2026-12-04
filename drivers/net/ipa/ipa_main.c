@@ -911,7 +911,11 @@ done:
 err_deconfig:
 	ipa_deconfig(ipa);
 err_power_put:
-	pm_runtime_put_noidle(dev);
+	/* Suspend the device if the get above resumed it; runtime PM is
+	 * disabled before the device can idle, so otherwise the core clock
+	 * and interconnect votes would stay enabled for good.
+	 */
+	(void)pm_runtime_put_sync_suspend(dev);
 	ipa_smp2p_exit(ipa);
 err_table_exit:
 	ipa_table_exit(ipa);
