@@ -1413,6 +1413,17 @@
 	dai@2 {
 		reg = <MSM_FRONTEND_DAI_MULTIMEDIA3>;
 	};
+
+	/* Ultrasound proximity: the engine's output and capture streams */
+	dai@3 {
+		reg = <MSM_FRONTEND_DAI_MULTIMEDIA4>;
+		direction = <Q6ASM_DAI_RX>;
+	};
+
+	dai@4 {
+		reg = <MSM_FRONTEND_DAI_MULTIMEDIA5>;
+		direction = <Q6ASM_DAI_TX>;
+	};
 };
 
 &qupv3_id_0 {
@@ -1479,6 +1490,23 @@
 
 		cpu {
 			sound-dai = <&q6voicedai VOICEMMODE1>;
+		};
+	};
+
+	/* After the voice link: PCM devices 0-3 stay as they were */
+	mm4-dai-link {
+		link-name = "MultiMedia4";
+
+		cpu {
+			sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA4>;
+		};
+	};
+
+	mm5-dai-link {
+		link-name = "MultiMedia5";
+
+		cpu {
+			sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA5>;
 		};
 	};
 
