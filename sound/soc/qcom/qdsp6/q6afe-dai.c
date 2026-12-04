@@ -97,21 +97,28 @@ static int q6afe_tdm_group_get(struct snd_soc_dai *dai)
 	return ret;
 }
 
-/* Disable the TDM group device of a port after its last port stopped */
-static void q6afe_tdm_group_put(struct snd_soc_dai *dai)
+/*
+ * Disable the TDM group device of a port after its last port stopped.
+ * Returns true if other ports of the group are still running.
+ */
+static bool q6afe_tdm_group_put(struct snd_soc_dai *dai)
 {
 	struct q6afe_dai_data *dai_data = dev_get_drvdata(dai->dev);
 	u16 port_id = q6afe_get_port_id(dai->id);
 	int idx = q6afe_tdm_group_index(port_id);
+	bool in_use;
 
 	if (!dai_data->holds_tdm_group[dai->id])
-		return;
+		return false;
 
 	mutex_lock(&dai_data->tdm_group_lock);
 	dai_data->holds_tdm_group[dai->id] = false;
-	if (--dai_data->tdm_group_users[idx] == 0)
+	in_use = --dai_data->tdm_group_users[idx] > 0;
+	if (!in_use)
 		q6afe_tdm_group_disable(dai->dev, q6afe_tdm_group_id(port_id));
 	mutex_unlock(&dai_data->tdm_group_lock);
+
+	return in_use;
 }
 
 static int q6slim_hw_params(struct snd_pcm_substream *substream,
@@ -468,7 +475,12 @@ static void q6afe_dai_shutdown(struct snd_pcm_substream *substream,
 
 	switch (dai->id) {
 	case PRIMARY_TDM_RX_0 ... QUINARY_TDM_TX_7:
-		q6afe_tdm_group_put(dai);
+		/*
+		 * The ports of a group share the interface bit clock: leave it
+		 * to the last port of the group to switch it off.
+		 */
+		if (q6afe_tdm_group_put(dai))
+			sysclk->clk_id = 0;
 		break;
 	default:
 		break;
