@@ -29,6 +29,12 @@ properties:
     unevaluatedProperties: false
     description: Qualcomm DSP audio ports
 
+  ultrasound:
+    type: object
+    $ref: /schemas/sound/qcom,q6afe-ultrasound.yaml#
+    unevaluatedProperties: false
+    description: Qualcomm DSP ultrasound engine
+
   usbd:
     type: object
     $ref: /schemas/sound/qcom,q6usb.yaml#

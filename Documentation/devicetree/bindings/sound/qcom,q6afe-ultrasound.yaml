@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/sound/qcom,q6afe-ultrasound.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Qualcomm DSP AFE ultrasound engine
+
+maintainers:
+  - Srinivas Kandagatla <srini@kernel.org>
+
+description:
+  Some Qualcomm ADSP firmwares run the Elliptic Labs ultrasound proximity
+  engine inside an AFE capture port. The engine plays an ultrasonic tone and
+  listens to its echo; it is configured through parameters of its module on
+  that port and reports its data with unsolicited AFE events. The node is a
+  child of the q6afe node and can be added to a sound card as an auxiliary
+  device for its controls.
+
+properties:
+  compatible:
+    const: qcom,q6afe-ultrasound
+
+  qcom,afe-port:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description:
+      AFE port (DAI id from dt-bindings/sound/qcom,q6afe.h) the engine runs
+      in.
+
+required:
+  - compatible
+  - qcom,afe-port
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/sound/qcom,q6afe.h>
+    ultrasound {
+        compatible = "qcom,q6afe-ultrasound";
+        qcom,afe-port = <TX_CODEC_DMA_TX_4>;
+    };
