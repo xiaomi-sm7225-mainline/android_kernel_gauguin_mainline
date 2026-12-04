@@ -42,6 +42,7 @@ patternProperties:
         $ref: /schemas/types.yaml#/definitions/uint32-array
         description:
           List of serial data lines used by this dai.should be one or more of the 0-3 sd lines.
+          On a TDM dai, the data lines of its TDM group (optional).
         minItems: 1
         maxItems: 4
         uniqueItems: true
