@@ -1434,6 +1434,7 @@
 &sound {
 	compatible = "xiaomi,gauguin-sndcard";
 	model = "Xiaomi Mi 10T Lite";
+	aux-devs = <&q6us>;
 	pinctrl-0 = <&ter_mi2s_active>;
 	pinctrl-names = "default";
 
@@ -1544,6 +1545,29 @@
 		platform {
 			sound-dai = <&q6routing>;
 		};
+	};
+
+	us-capture-dai-link {
+		link-name = "Ultrasound Capture";
+
+		cpu {
+			sound-dai = <&q6afedai TX_CODEC_DMA_TX_4>;
+		};
+
+		codec {
+			sound-dai = <&txmacro 1>;
+		};
+
+		platform {
+			sound-dai = <&q6routing>;
+		};
+	};
+};
+
+&q6afe {
+	q6us: ultrasound {
+		compatible = "qcom,q6afe-ultrasound";
+		qcom,afe-port = <TX_CODEC_DMA_TX_4>;
 	};
 };
 
