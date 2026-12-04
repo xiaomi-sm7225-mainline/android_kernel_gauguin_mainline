@@ -1376,6 +1376,29 @@
 		reg = <TERTIARY_MI2S_RX>;
 		qcom,sd-lines = <0>;
 	};
+
+	/* Tertiary TDM, as the vendor TDM group 0x9120 */
+	dai@38 {
+		reg = <TERTIARY_TDM_RX_0>;
+		qcom,sd-lines = <0>;
+		qcom,tdm-sync-mode = <0>;
+		qcom,tdm-sync-src = <1>;
+		qcom,tdm-data-out = <0>;
+		qcom,tdm-invert-sync = <1>;
+		qcom,tdm-data-delay = <1>;
+		qcom,tdm-data-align = <0>;
+	};
+
+	dai@3a {
+		reg = <TERTIARY_TDM_RX_1>;
+		qcom,sd-lines = <0>;
+		qcom,tdm-sync-mode = <0>;
+		qcom,tdm-sync-src = <1>;
+		qcom,tdm-data-out = <0>;
+		qcom,tdm-invert-sync = <1>;
+		qcom,tdm-data-delay = <1>;
+		qcom,tdm-data-align = <0>;
+	};
 };
 
 &q6asmdai {
@@ -1462,7 +1485,7 @@
 		link-name = "Speaker Playback";
 
 		cpu {
-			sound-dai = <&q6afedai TERTIARY_MI2S_RX>;
+			sound-dai = <&q6afedai TERTIARY_TDM_RX_0>;
 		};
 
 		platform {
@@ -1471,6 +1494,23 @@
 
 		codec {
 			sound-dai = <&speaker_amp 0>, <&earpiece_amp 0>;
+		};
+	};
+
+	/* Second earpiece amplifier input, slot 2 (ultrasound proximity) */
+	earpiece-aux-dai-link {
+		link-name = "Earpiece Aux Playback";
+
+		cpu {
+			sound-dai = <&q6afedai TERTIARY_TDM_RX_1>;
+		};
+
+		platform {
+			sound-dai = <&q6routing>;
+		};
+
+		codec {
+			sound-dai = <&earpiece_amp 0>;
 		};
 	};
 
