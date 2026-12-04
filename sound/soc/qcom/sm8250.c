@@ -90,6 +90,11 @@ static int sm8250_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 		snd_mask_none(fmt);
 		snd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S24_LE);
 		break;
+	case TX_CODEC_DMA_TX_4:
+		/* The ultrasound engine's capture port, as the vendor setup */
+		rate->min = rate->max = 96000;
+		channels->min = channels->max = 1;
+		break;
 	default:
 		break;
 	}
