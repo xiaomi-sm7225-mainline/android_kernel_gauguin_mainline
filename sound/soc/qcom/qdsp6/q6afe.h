@@ -266,6 +266,15 @@ int q6afe_tdm_group_enable(struct device *dev, u16 group_id,
 			   const u16 *port_ids, int num_ports,
 			   const struct q6afe_tdm_cfg *cfg, u16 lane_mask);
 int q6afe_tdm_group_disable(struct device *dev, u16 group_id);
+
+typedef void (*q6afe_event_cb)(void *priv, const void *payload, size_t size);
+int q6afe_port_set_module_param(struct device *dev, int index, u32 module_id,
+				u32 param_id, const void *data, size_t size);
+int q6afe_pseudo_port_start(struct device *dev, u16 port_id);
+int q6afe_pseudo_port_stop(struct device *dev, u16 port_id);
+void *q6afe_register_event_handler(struct device *dev, u32 opcode,
+				   q6afe_event_cb cb, void *priv);
+void q6afe_unregister_event_handler(struct device *dev, void *handle);
 void q6afe_cdc_dma_port_prepare(struct q6afe_port *port,
 				struct q6afe_cdc_dma_cfg *cfg);
 

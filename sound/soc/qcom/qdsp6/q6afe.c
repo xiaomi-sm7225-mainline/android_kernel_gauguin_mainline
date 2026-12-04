@@ -50,6 +50,9 @@
 #define AFE_CMD_REMOTE_LPASS_CORE_HW_VOTE_REQUEST	0x000100f4
 #define AFE_CMD_RSP_REMOTE_LPASS_CORE_HW_VOTE_REQUEST   0x000100f5
 #define AFE_CMD_REMOTE_LPASS_CORE_HW_DEVOTE_REQUEST	0x000100f6
+#define AFE_PSEUDOPORT_CMD_START	0x000100cf
+#define AFE_PSEUDOPORT_CMD_STOP		0x000100d0
+#define AFE_PSEUDOPORT_TIMING_AVTIMER	1
 
 /* I2S config specific */
 #define AFE_API_VERSION_I2S_CONFIG	0x1
@@ -389,7 +392,22 @@ struct q6afe {
 	spinlock_t port_list_lock;
 	/* Client handle from the last LPASS core HW vote response */
 	u32 lpass_hw_vote_handle;
+	/* Handlers of unsolicited DSP events */
+	struct list_head event_handlers;
+	spinlock_t event_lock;
 };
+
+struct q6afe_event_handler {
+	struct list_head node;
+	u32 opcode;
+	q6afe_event_cb cb;
+	void *priv;
+};
+
+struct afe_pseudoport_cmd {
+	u16 port_id;
+	u16 timing;
+} __packed;
 
 struct afe_port_cmd_device_start {
 	u16 port_id;
@@ -992,6 +1010,19 @@ static struct q6afe_port *q6afe_find_port(struct q6afe *afe, int token)
 	return ret;
 }
 
+static void q6afe_dispatch_event(struct q6afe *afe, u32 opcode,
+				 const void *payload, size_t size)
+{
+	struct q6afe_event_handler *h;
+	unsigned long flags;
+
+	spin_lock_irqsave(&afe->event_lock, flags);
+	list_for_each_entry(h, &afe->event_handlers, node)
+		if (h->opcode == opcode)
+			h->cb(h->priv, payload, size);
+	spin_unlock_irqrestore(&afe->event_lock, flags);
+}
+
 static int q6afe_callback(struct apr_device *adev, struct apr_resp_pkt *data)
 {
 	struct q6afe *afe = dev_get_drvdata(&adev->dev);
@@ -1027,6 +1058,11 @@ static int q6afe_callback(struct apr_device *adev, struct apr_resp_pkt *data)
 		case AFE_CMD_REMOTE_LPASS_CORE_HW_DEVOTE_REQUEST:
 			/* Not waited for, an error was reported above */
 			break;
+		case AFE_PSEUDOPORT_CMD_START:
+		case AFE_PSEUDOPORT_CMD_STOP:
+			afe->result = *res;
+			wake_up(&afe->wait);
+			break;
 		default:
 			dev_err(afe->dev, "Unknown cmd 0x%x\n",	res->opcode);
 			break;
@@ -1043,6 +1079,8 @@ static int q6afe_callback(struct apr_device *adev, struct apr_resp_pkt *data)
 		wake_up(&afe->wait);
 		break;
 	default:
+		q6afe_dispatch_event(afe, hdr->opcode, data->payload,
+				     data->payload_size);
 		break;
 	}
 
@@ -2036,6 +2074,152 @@ int q6afe_unvote_lpass_core_hw(struct device *dev, uint32_t hw_block_id,
 }
 EXPORT_SYMBOL(q6afe_unvote_lpass_core_hw);
 
+/**
+ * q6afe_port_set_module_param() - Set a parameter of a module on a port
+ *
+ * @dev: device of a q6afe client (a child of the q6afe device)
+ * @index: port index (DAI id) of the port
+ * @module_id: module id
+ * @param_id: parameter id
+ * @data: parameter payload
+ * @size: payload size in bytes, a multiple of 4
+ *
+ * For modules the DSP runs in an AFE port, such as a vendor engine; the port
+ * normally has to be running.
+ */
+int q6afe_port_set_module_param(struct device *dev, int index, u32 module_id,
+				u32 param_id, const void *data, size_t size)
+{
+	struct q6afe *afe = dev_get_drvdata(dev->parent);
+	struct q6afe_port *port;
+	int ret;
+
+	if (!size || size % 4 || size > U16_MAX)
+		return -EINVAL;
+
+	port = q6afe_find_port(afe, index);
+	if (!port)
+		return -ENODEV;
+
+	ret = q6afe_port_set_param_v2(port, (void *)data, param_id, module_id,
+				      size);
+	kref_put(&port->refcount, q6afe_port_free);
+
+	return ret;
+}
+EXPORT_SYMBOL_GPL(q6afe_port_set_module_param);
+
+static int q6afe_pseudo_port_cmd(struct device *dev, u32 opcode, u16 port_id,
+				 u16 timing)
+{
+	struct q6afe *afe = dev_get_drvdata(dev->parent);
+	struct afe_pseudoport_cmd *cmd;
+	int ret, pkt_size = APR_HDR_SIZE + sizeof(*cmd);
+	struct apr_pkt *pkt;
+	void *p;
+
+	p = kzalloc(pkt_size, GFP_KERNEL);
+	if (!p)
+		return -ENOMEM;
+
+	pkt = p;
+	cmd = p + APR_HDR_SIZE;
+	pkt->hdr.hdr_field = APR_HDR_FIELD(APR_MSG_TYPE_SEQ_CMD,
+					   APR_HDR_LEN(APR_HDR_SIZE),
+					   APR_PKT_VER);
+	pkt->hdr.pkt_size = pkt_size;
+	pkt->hdr.opcode = opcode;
+	cmd->port_id = port_id;
+	cmd->timing = timing;
+
+	ret = afe_apr_send_pkt(afe, pkt, NULL, opcode);
+	if (ret)
+		dev_err(afe->dev, "pseudo port 0x%x command 0x%x failed %d\n",
+			port_id, opcode, ret);
+	kfree(pkt);
+
+	return ret;
+}
+
+/**
+ * q6afe_pseudo_port_start() - Start an AFE pseudo port
+ *
+ * @dev: device of a q6afe client (a child of the q6afe device)
+ * @port_id: AFE pseudo port id (0x8001 and up)
+ *
+ * A pseudo port moves data between DSP modules without a hardware
+ * interface, timed by the AV timer.
+ */
+int q6afe_pseudo_port_start(struct device *dev, u16 port_id)
+{
+	return q6afe_pseudo_port_cmd(dev, AFE_PSEUDOPORT_CMD_START, port_id,
+				     AFE_PSEUDOPORT_TIMING_AVTIMER);
+}
+EXPORT_SYMBOL_GPL(q6afe_pseudo_port_start);
+
+/**
+ * q6afe_pseudo_port_stop() - Stop an AFE pseudo port
+ *
+ * @dev: device of a q6afe client (a child of the q6afe device)
+ * @port_id: AFE pseudo port id
+ */
+int q6afe_pseudo_port_stop(struct device *dev, u16 port_id)
+{
+	return q6afe_pseudo_port_cmd(dev, AFE_PSEUDOPORT_CMD_STOP, port_id, 0);
+}
+EXPORT_SYMBOL_GPL(q6afe_pseudo_port_stop);
+
+/**
+ * q6afe_register_event_handler() - Receive unsolicited DSP events
+ *
+ * @dev: device of a q6afe client (a child of the q6afe device)
+ * @opcode: APR opcode of the events
+ * @cb: called with each event's payload, in atomic context
+ * @priv: passed to @cb
+ *
+ * Return: a handle for q6afe_unregister_event_handler() or an ERR_PTR().
+ */
+void *q6afe_register_event_handler(struct device *dev, u32 opcode,
+				   q6afe_event_cb cb, void *priv)
+{
+	struct q6afe *afe = dev_get_drvdata(dev->parent);
+	struct q6afe_event_handler *h;
+	unsigned long flags;
+
+	h = kzalloc(sizeof(*h), GFP_KERNEL);
+	if (!h)
+		return ERR_PTR(-ENOMEM);
+
+	h->opcode = opcode;
+	h->cb = cb;
+	h->priv = priv;
+	spin_lock_irqsave(&afe->event_lock, flags);
+	list_add_tail(&h->node, &afe->event_handlers);
+	spin_unlock_irqrestore(&afe->event_lock, flags);
+
+	return h;
+}
+EXPORT_SYMBOL_GPL(q6afe_register_event_handler);
+
+/**
+ * q6afe_unregister_event_handler() - Stop receiving unsolicited DSP events
+ *
+ * @dev: device passed to q6afe_register_event_handler()
+ * @handle: handle returned by q6afe_register_event_handler()
+ */
+void q6afe_unregister_event_handler(struct device *dev, void *handle)
+{
+	struct q6afe *afe = dev_get_drvdata(dev->parent);
+	struct q6afe_event_handler *h = handle;
+	unsigned long flags;
+
+	spin_lock_irqsave(&afe->event_lock, flags);
+	list_del(&h->node);
+	spin_unlock_irqrestore(&afe->event_lock, flags);
+	kfree(h);
+}
+EXPORT_SYMBOL_GPL(q6afe_unregister_event_handler);
+
 int q6afe_vote_lpass_core_hw(struct device *dev, uint32_t hw_block_id,
 			     const char *client_name, uint32_t *client_handle)
 {
@@ -2095,6 +2279,8 @@ static int q6afe_probe(struct apr_device *adev)
 	afe->dev = dev;
 	INIT_LIST_HEAD(&afe->port_list);
 	spin_lock_init(&afe->port_list_lock);
+	INIT_LIST_HEAD(&afe->event_handlers);
+	spin_lock_init(&afe->event_lock);
 
 	dev_set_drvdata(dev, afe);
 
