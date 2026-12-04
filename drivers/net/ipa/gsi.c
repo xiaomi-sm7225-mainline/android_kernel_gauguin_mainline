@@ -91,6 +91,7 @@
 #define GSI_CMD_TIMEOUT			50	/* milliseconds */
 
 #define GSI_CHANNEL_STOP_RETRIES	10
+#define GSI_CHANNEL_QUIESCE_TIMEOUT	1000	/* milliseconds */
 #define GSI_CHANNEL_MODEM_HALT_RETRIES	10
 #define GSI_CHANNEL_MODEM_FLOW_RETRIES	5	/* disable flow control only */
 
@@ -806,17 +807,28 @@ static struct gsi_trans *gsi_channel_trans_last(struct gsi_channel *channel)
 	return trans;
 }
 
-/* Wait for transaction activity on a channel to complete */
-static void gsi_channel_trans_quiesce(struct gsi_channel *channel)
+/* Wait for transaction activity on a channel to complete
+ *
+ * The wait is bounded: a transaction toward a crashed modem might never
+ * complete.  Waiting for it from runtime suspend would block the modem
+ * crash handling, which needs to resume the IPA device before it can
+ * clean up the modem endpoints.
+ */
+static int gsi_channel_trans_quiesce(struct gsi_channel *channel)
 {
+	unsigned long timeout = msecs_to_jiffies(GSI_CHANNEL_QUIESCE_TIMEOUT);
 	struct gsi_trans *trans;
+	int ret = 0;
 
 	/* Get the last transaction, and wait for it to complete */
 	trans = gsi_channel_trans_last(channel);
 	if (trans) {
-		wait_for_completion(&trans->completion);
+		if (!wait_for_completion_timeout(&trans->completion, timeout))
+			ret = -ETIMEDOUT;
 		gsi_trans_free(trans);
 	}
+
+	return ret;
 }
 
 /* Program a channel for use; there is no gsi_channel_deprogram() */
@@ -979,7 +991,12 @@ static int __gsi_channel_stop(struct gsi_channel *channel, bool suspend)
 	int ret;
 
 	/* Wait for any underway transactions to complete before stopping. */
-	gsi_channel_trans_quiesce(channel);
+	ret = gsi_channel_trans_quiesce(channel);
+	if (ret) {
+		dev_err(gsi->dev, "channel %u transactions did not complete\n",
+			gsi_channel_id(channel));
+		return ret;
+	}
 
 	/* Prior to IPA v4.0 suspend/resume is not implemented by GSI */
 	if (suspend && gsi->version < IPA_VERSION_4_0)
