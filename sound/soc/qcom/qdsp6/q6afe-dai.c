@@ -63,7 +63,7 @@ static int q6afe_tdm_group_get(struct snd_soc_dai *dai)
 	u16 port_id = q6afe_get_port_id(dai->id);
 	u16 group_id = q6afe_tdm_group_id(port_id);
 	int idx = q6afe_tdm_group_index(port_id);
-	u16 ports[8];
+	u16 ports[8], lane_mask = 0;
 	int id, n = 0, ret = 0;
 
 	if (dai_data->holds_tdm_group[dai->id])
@@ -84,9 +84,10 @@ static int q6afe_tdm_group_get(struct snd_soc_dai *dai)
 			if (n == ARRAY_SIZE(ports))
 				break;
 			ports[n++] = pid;
+			lane_mask |= dai_data->priv[id].sd_line_mask;
 		}
 		ret = q6afe_tdm_group_enable(dai->dev, group_id, ports, n,
-				&dai_data->port_config[dai->id].tdm);
+				&dai_data->port_config[dai->id].tdm, lane_mask);
 	}
 	if (!ret) {
 		dai_data->tdm_group_users[idx]++;
@@ -1194,6 +1195,16 @@ static void of_q6afe_parse_dai_data(struct device *dev,
 		case PRIMARY_TDM_RX_0 ... QUINARY_TDM_TX_7:
 			priv = &data->priv[id];
 			data->is_tdm_dt_port[id] = true;
+			/* Optional: data lines of the TDM group */
+			ret = of_property_read_variable_u32_array(node,
+							"qcom,sd-lines",
+							lines, 0,
+							Q6AFE_MAX_MI2S_LINES);
+			num_lines = ret < 0 ? 0 : ret;
+			priv->sd_line_mask = 0;
+			for (i = 0; i < num_lines; i++)
+				priv->sd_line_mask |= BIT(lines[i]);
+
 			ret = of_property_read_u32(node, "qcom,tdm-sync-mode",
 						   &priv->sync_mode);
 			if (ret) {

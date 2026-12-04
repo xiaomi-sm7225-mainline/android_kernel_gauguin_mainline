@@ -374,6 +374,7 @@
 #define AFE_MODULE_GROUP_DEVICE			0x00010254
 #define AFE_PARAM_ID_GROUP_DEVICE_ENABLE	0x00010256
 #define AFE_PARAM_ID_GROUP_DEVICE_TDM_CONFIG	0x0001029E
+#define AFE_PARAM_ID_TDM_LANE_CONFIG		0x000102C1
 #define AFE_API_VERSION_GROUP_DEVICE_TDM_CONFIG	1
 #define AFE_GROUP_DEVICE_NUM_PORTS		8
 
@@ -530,6 +531,11 @@ struct afe_param_id_group_device_tdm_cfg {
 	u16	nslots_per_frame;
 	u16	slot_width;
 	u32	slot_mask;
+} __packed;
+
+struct afe_param_id_tdm_lane_cfg {
+	u16	group_id;
+	u16	lane_mask;
 } __packed;
 
 struct afe_param_id_group_device_enable {
@@ -1400,17 +1406,19 @@ EXPORT_SYMBOL_GPL(q6afe_tdm_group_id);
  * @port_ids: AFE port ids of the group members
  * @num_ports: number of entries in @port_ids
  * @cfg: TDM configuration shared by the group
+ * @lane_mask: serial data lines of the group, 0 for the DSP default
  *
  * The DSP refuses to start a TDM port of a group that is not enabled, so
  * this has to be called before the first port of the group is started.
  */
 int q6afe_tdm_group_enable(struct device *dev, u16 group_id,
 			   const u16 *port_ids, int num_ports,
-			   const struct q6afe_tdm_cfg *cfg)
+			   const struct q6afe_tdm_cfg *cfg, u16 lane_mask)
 {
 	struct q6afe *afe = dev_get_drvdata(dev->parent);
 	struct afe_param_id_group_device_tdm_cfg gcfg = {};
 	struct afe_param_id_group_device_enable genable = {};
+	struct afe_param_id_tdm_lane_cfg lane = {};
 	int i, ret;
 
 	if (num_ports < 1 || num_ports > AFE_GROUP_DEVICE_NUM_PORTS)
@@ -1438,6 +1446,20 @@ int q6afe_tdm_group_enable(struct device *dev, u16 group_id,
 		dev_err(afe->dev, "TDM group 0x%x config failed %d\n",
 			group_id, ret);
 		return ret;
+	}
+
+	if (lane_mask) {
+		lane.group_id = group_id;
+		lane.lane_mask = lane_mask;
+		ret = q6afe_set_param(afe, NULL, &lane,
+				      AFE_PARAM_ID_TDM_LANE_CONFIG,
+				      AFE_MODULE_GROUP_DEVICE, sizeof(lane),
+				      AFE_CLK_TOKEN);
+		if (ret) {
+			dev_err(afe->dev, "TDM group 0x%x lane config failed %d\n",
+				group_id, ret);
+			return ret;
+		}
 	}
 
 	genable.group_id = group_id;
