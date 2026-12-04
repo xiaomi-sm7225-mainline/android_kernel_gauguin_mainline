@@ -35,6 +35,8 @@ struct cs35l41_private {
 	struct gpio_desc *reset_gpio;
 	/* CS35L41LV: hibernation is not supported */
 	bool no_hibernate;
+	/* ASP slot width set by set_tdm_slot, 0: the sample width */
+	unsigned int slot_width;
 };
 
 int cs35l41_probe(struct cs35l41_private *cs35l41, const struct cs35l41_hw_cfg *hw_cfg);
