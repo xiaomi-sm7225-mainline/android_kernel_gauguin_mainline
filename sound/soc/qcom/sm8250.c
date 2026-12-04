@@ -17,6 +17,9 @@
 #include "sdw.h"
 
 #define MI2S_BCLK_RATE		1536000
+#define SM8250_TDM_RATE		96000
+#define SM8250_TDM_SLOTS	8
+#define SM8250_TDM_SLOT_WIDTH	32
 
 struct sm8250_snd_data {
 	bool stream_prepared[AFE_PORT_MAX];
@@ -66,9 +69,103 @@ static int sm8250_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 					SNDRV_PCM_HW_PARAM_CHANNELS);
 	struct snd_mask *fmt = hw_param_mask(params, SNDRV_PCM_HW_PARAM_FORMAT);
 
+	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
+	struct sm8250_snd_data *data = snd_soc_card_get_drvdata(rtd->card);
+
 	rate->min = rate->max = 48000;
 	channels->min = channels->max = 2;
 	snd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S16_LE);
+
+	/* The tertiary TDM layout below is the Xiaomi Mi 10T Lite's */
+	if (!data->codec_bclk_sysclk)
+		return 0;
+
+	switch (cpu_dai->id) {
+	case TERTIARY_TDM_RX_0:
+	case TERTIARY_TDM_RX_1:
+		/* One rate for the whole TDM group: 96 kHz, as the vendor setup */
+		rate->min = rate->max = SM8250_TDM_RATE;
+		if (cpu_dai->id == TERTIARY_TDM_RX_1)
+			channels->min = channels->max = 1;
+		snd_mask_none(fmt);
+		snd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S24_LE);
+		break;
+	default:
+		break;
+	}
+
+	return 0;
+}
+
+/*
+ * Tertiary TDM of the Xiaomi Mi 10T Lite: 8 slots of 32 bits. RX_0 carries
+ * the stereo pair on slots 0 and 1, RX_1 the earpiece's second input on
+ * slot 2. The earpiece amplifier takes slot 0 on ASPRX1 and slot 2 on
+ * ASPRX2, the speaker amplifier slot 0.
+ */
+static int sm8250_tdm_hw_params(struct snd_soc_pcm_runtime *rtd,
+				struct snd_pcm_hw_params *params)
+{
+	static const unsigned int rx0_offsets[] = { 0, 4 };
+	static const unsigned int rx1_offsets[] = { 8 };
+	/*
+	 * The vendor setup plays the speaker amplifier from slot 1 (stereo with
+	 * the earpiece); one amplifier plays at a time here, so both take the
+	 * first channel, as they do on the I2S link.
+	 */
+	static const unsigned int spk_slots[] = { 0 };
+	static const unsigned int rcv_slots[] = { 0, 2 };
+	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
+	unsigned int bclk = params_rate(params) * SM8250_TDM_SLOTS *
+			    SM8250_TDM_SLOT_WIDTH;
+	unsigned int channels = params_channels(params);
+	const unsigned int *offsets;
+	struct snd_soc_dai *dai;
+	int i, ret;
+
+	offsets = cpu_dai->id == TERTIARY_TDM_RX_1 ? rx1_offsets : rx0_offsets;
+	if (channels > (cpu_dai->id == TERTIARY_TDM_RX_1 ?
+			ARRAY_SIZE(rx1_offsets) : ARRAY_SIZE(rx0_offsets)))
+		return -EINVAL;
+
+	/* The port's slot mask covers only the slots it carries */
+	ret = snd_soc_dai_set_tdm_slot(cpu_dai, 0,
+				       cpu_dai->id == TERTIARY_TDM_RX_1 ?
+				       BIT(2) : GENMASK(1, 0),
+				       SM8250_TDM_SLOTS, SM8250_TDM_SLOT_WIDTH);
+	if (ret)
+		return ret;
+	ret = snd_soc_dai_set_channel_map(cpu_dai, 0, NULL, channels, offsets);
+	if (ret)
+		return ret;
+	ret = snd_soc_dai_set_sysclk(cpu_dai, Q6AFE_LPASS_CLK_ID_TER_TDM_IBIT,
+				     bclk, SNDRV_PCM_STREAM_PLAYBACK);
+	if (ret)
+		return ret;
+
+	for_each_rtd_codec_dais(rtd, i, dai) {
+		const char *prefix = dai->component->name_prefix;
+		bool rcv = prefix && !strcmp(prefix, "RCV");
+
+		ret = snd_soc_dai_set_fmt(dai, SND_SOC_DAIFMT_BC_FC |
+					  SND_SOC_DAIFMT_DSP_A |
+					  SND_SOC_DAIFMT_NB_NF);
+		if (ret)
+			return ret;
+		ret = snd_soc_dai_set_tdm_slot(dai, 0, 0, SM8250_TDM_SLOTS,
+					       SM8250_TDM_SLOT_WIDTH);
+		if (ret)
+			return ret;
+		ret = snd_soc_dai_set_channel_map(dai, 0, NULL,
+				rcv ? ARRAY_SIZE(rcv_slots) : ARRAY_SIZE(spk_slots),
+				rcv ? rcv_slots : spk_slots);
+		if (ret)
+			return ret;
+		/* Codec PLL referenced to the bit clock (clk_id 0 = SCLK) */
+		snd_soc_component_set_sysclk(dai->component, 0, 0, bclk,
+					     SND_SOC_CLOCK_IN);
+		snd_soc_dai_set_sysclk(dai, 0, bclk, SND_SOC_CLOCK_IN);
+	}
 
 	return 0;
 }
@@ -142,6 +239,16 @@ static int sm8250_snd_hw_params(struct snd_pcm_substream *substream,
 	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
 	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
 	struct sm8250_snd_data *pdata = snd_soc_card_get_drvdata(rtd->card);
+
+	switch (cpu_dai->id) {
+	case TERTIARY_TDM_RX_0:
+	case TERTIARY_TDM_RX_1:
+		if (pdata->codec_bclk_sysclk)
+			return sm8250_tdm_hw_params(rtd, params);
+		break;
+	default:
+		break;
+	}
 
 	return qcom_snd_sdw_hw_params(substream, params, &pdata->sruntime[cpu_dai->id]);
 }
