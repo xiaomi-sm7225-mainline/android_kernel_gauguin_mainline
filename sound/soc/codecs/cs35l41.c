@@ -982,20 +982,23 @@ static int cs35l41_dai_set_sysclk(struct snd_soc_dai *dai,
 	unsigned int val;
 	int fsindex;
 
-	fsindex = cs35l41_get_fs_mon_config_index(freq);
-	if (fsindex < 0) {
-		dev_err(cs35l41->dev, "Invalid CLK Config freq: %u\n", freq);
-		return -EINVAL;
-	}
-
 	dev_dbg(cs35l41->dev, "Set DAI sysclk %d\n", freq);
 
 	if (freq <= 6144000) {
 		/* Use the lookup table */
+		fsindex = cs35l41_get_fs_mon_config_index(freq);
+		if (fsindex < 0) {
+			dev_err(cs35l41->dev, "Invalid CLK Config freq: %u\n", freq);
+			return -EINVAL;
+		}
 		fs1_val = cs35l41_fs_mon[fsindex].fs1;
 		fs2_val = cs35l41_fs_mon[fsindex].fs2;
 	} else {
-		/* Use hard-coded values */
+		/* Any valid PLL reference, with hard-coded values */
+		if (cs35l41_get_clk_config(freq) < 0) {
+			dev_err(cs35l41->dev, "Invalid CLK Config freq: %u\n", freq);
+			return -EINVAL;
+		}
 		fs1_val = 0x10;
 		fs2_val = 0x24;
 	}
