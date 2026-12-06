@@ -548,6 +548,11 @@ venc_encoder_cmd(struct file *file, void *fh, struct v4l2_encoder_cmd *cmd)
 		fdata.buffer_type = HFI_BUFFER_INPUT;
 		fdata.flags |= HFI_BUFFERFLAG_EOS;
 		fdata.device_addr = 0xdeadb000;
+		/*
+		 * Some firmware computes the returned buffer offset modulo
+		 * alloc_len, so it must not be zero.
+		 */
+		fdata.alloc_len = 1;
 
 		ret = hfi_session_process_buf(inst, &fdata);
 
