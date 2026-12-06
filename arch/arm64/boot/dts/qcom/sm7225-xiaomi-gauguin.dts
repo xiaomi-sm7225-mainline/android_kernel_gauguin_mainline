@@ -930,6 +930,14 @@
 	status = "okay";
 
 	ports {
+		port@1 {
+			csiphy1_ep: endpoint {
+				data-lanes = <0 1 2 3>;
+				bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
+				remote-endpoint = <&front_ep>;
+			};
+		};
+
 		port@3 {
 			csiphy3_ep: endpoint {
 				data-lanes = <0 1 2 3>;
@@ -971,6 +979,35 @@
 				data-lanes = <1 2 3 4>;
 				link-frequencies = /bits/ 64 <360000000 180000000>;
 				remote-endpoint = <&csiphy3_ep>;
+			};
+		};
+	};
+
+	/* Front, 16 MP */
+	camera@36 {
+		compatible = "ovti,ov16a1q";
+		reg = <0x36>;
+
+		clocks = <&camcc CAMCC_MCLK3_CLK>;
+		assigned-clocks = <&camcc CAMCC_MCLK3_CLK>;
+		assigned-clock-rates = <19200000>;
+
+		reset-gpios = <&tlmm 37 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&cam_mclk3_default>, <&front_reset_default>;
+		pinctrl-names = "default";
+
+		dovdd-supply = <&vreg_l6p>;
+		avdd-supply = <&vreg_l4p>;
+		dvdd-supply = <&vreg_l2p>;
+
+		orientation = <0>;
+		rotation = <90>;
+
+		port {
+			front_ep: endpoint {
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <395200000>;
+				remote-endpoint = <&csiphy1_ep>;
 			};
 		};
 	};
@@ -1892,6 +1929,20 @@
 	cam_mclk2_default: cam-mclk2-default-state {
 		pins = "gpio31";
 		function = "cam_mclk2";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	cam_mclk3_default: cam-mclk3-default-state {
+		pins = "gpio32";
+		function = "cam_mclk3";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	front_reset_default: front-reset-default-state {
+		pins = "gpio37";
+		function = "gpio";
 		drive-strength = <2>;
 		bias-disable;
 	};
