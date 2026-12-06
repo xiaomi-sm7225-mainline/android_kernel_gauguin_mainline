@@ -2121,6 +2121,11 @@
 	status = "okay";
 };
 
+&venus {
+	firmware-name = "qcom/sm7225/xiaomi/gauguin/venus.mbn";
+	status = "okay";
+};
+
 &wifi {
 	/*
 	 * BRINGUP, unit specific: the factory address stored in persist
