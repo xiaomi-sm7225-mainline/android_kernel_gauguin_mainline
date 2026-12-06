@@ -908,7 +908,7 @@ static struct clk_branch gcc_camera_ahb_clk = {
 
 static struct clk_branch gcc_camera_axi_clk = {
 	.halt_reg = 0x17018,
-	.halt_check = BRANCH_HALT,
+	.halt_check = BRANCH_HALT_VOTED,
 	.hwcg_reg = 0x17018,
 	.hwcg_bit = 1,
 	.clkr = {
