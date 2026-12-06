@@ -652,9 +652,58 @@ static __maybe_unused int venus_runtime_resume(struct device *dev)
 	return hfi_core_resume(core, false);
 }
 
+static __maybe_unused int venus_system_suspend(struct device *dev)
+{
+	struct venus_core *core = dev_get_drvdata(dev);
+	struct venus_inst *inst;
+	bool recovering;
+
+	/* Let a pending recovery finish before the core is powered off */
+	flush_delayed_work(&core->work);
+
+	/*
+	 * Without firmware power control the core loses its state in system
+	 * sleep and the open sessions with it. Fail them now and recover the
+	 * core on resume, as after a firmware error.
+	 */
+	if (core->res->no_fw_power_ctrl && !pm_runtime_status_suspended(dev) &&
+	    atomic_read(&core->insts_count) > atomic_read(&core->lost_insts)) {
+		mutex_lock(&core->lock);
+		recovering = test_and_set_bit(0, &core->sys_error);
+		list_for_each_entry(inst, &core->instances, list) {
+			if (inst->lost)
+				continue;
+			inst->lost = true;
+			atomic_inc(&core->lost_insts);
+			inst->ops->event_notify(inst, EVT_SESSION_ERROR, NULL);
+		}
+		mutex_unlock(&core->lock);
+
+		/* A failed recovery that is still pending has disabled it */
+		if (!recovering)
+			disable_irq(core->irq);
+		core->sys_suspend_lost = true;
+		return 0;
+	}
+
+	return pm_runtime_force_suspend(dev);
+}
+
+static __maybe_unused int venus_system_resume(struct device *dev)
+{
+	struct venus_core *core = dev_get_drvdata(dev);
+
+	if (core->sys_suspend_lost) {
+		core->sys_suspend_lost = false;
+		schedule_delayed_work(&core->work, 0);
+		return 0;
+	}
+
+	return pm_runtime_force_resume(dev);
+}
+
 static const struct dev_pm_ops venus_pm_ops = {
-	SET_SYSTEM_SLEEP_PM_OPS(pm_runtime_force_suspend,
-				pm_runtime_force_resume)
+	SET_SYSTEM_SLEEP_PM_OPS(venus_system_suspend, venus_system_resume)
 	SET_RUNTIME_PM_OPS(venus_runtime_suspend, venus_runtime_resume, NULL)
 };
 

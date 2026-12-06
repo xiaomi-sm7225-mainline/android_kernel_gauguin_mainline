@@ -13,6 +13,7 @@
 #include <linux/slab.h>
 
 #include "core.h"
+#include "firmware.h"
 #include "hfi_cmds.h"
 #include "hfi_msgs.h"
 #include "hfi_venus.h"
@@ -117,6 +118,7 @@ struct venus_hfi_device {
 	u32 last_packet_type;
 	bool power_enabled;
 	bool suspended;
+	bool fw_unloaded;
 	enum venus_state state;
 	/* serialize read / write to the shared memory */
 	struct mutex lock;
@@ -960,7 +962,8 @@ static int venus_sys_set_default_properties(struct venus_hfi_device *hdev)
 			dev_warn(dev, "setting idle response ON failed (%d)\n", ret);
 	}
 
-	ret = venus_sys_set_power_control(hdev, venus_fw_low_power_mode);
+	ret = venus_sys_set_power_control(hdev, venus_fw_low_power_mode &&
+					  !hdev->core->res->no_fw_power_ctrl);
 	if (ret)
 		dev_warn(dev, "setting hw power collapse ON failed (%d)\n",
 			 ret);
@@ -1203,6 +1206,7 @@ static int venus_core_deinit(struct venus_core *core)
 	venus_set_state(hdev, VENUS_STATE_DEINIT);
 	hdev->suspended = true;
 	hdev->power_enabled = false;
+	hdev->fw_unloaded = false;
 
 	return 0;
 }
@@ -1460,10 +1464,101 @@ static int venus_session_get_property(struct venus_inst *inst, u32 ptype)
 	return venus_iface_cmdq_write(hdev, &pkt, true);
 }
 
+/*
+ * Without firmware power control, the firmware programs the video core
+ * only when it boots and does not do it again after a TrustZone
+ * suspend/resume cycle, which leaves the core unusable. Shut the firmware
+ * down on suspend and boot it again on resume instead.
+ */
+static int venus_suspend_unload(struct venus_core *core)
+{
+	struct venus_hfi_device *hdev = to_hfi_priv(core);
+	int ret = 0;
+
+	/* Open sessions would be lost with the firmware */
+	if (atomic_read(&core->insts_count) > atomic_read(&core->lost_insts))
+		return -EBUSY;
+
+	mutex_lock(&hdev->lock);
+
+	if (!hdev->power_enabled || hdev->suspended)
+		goto unlock;
+
+	ret = venus_shutdown(core);
+	if (ret)
+		goto unlock;
+
+	hdev->power_enabled = false;
+	hdev->suspended = true;
+	hdev->fw_unloaded = true;
+
+unlock:
+	mutex_unlock(&hdev->lock);
+
+	return ret;
+}
+
+static int venus_resume_reload(struct venus_core *core)
+{
+	struct venus_hfi_device *hdev = to_hfi_priv(core);
+	int ret;
+
+	venus_hfi_queues_reinit(core);
+
+	ret = venus_boot(core);
+	if (ret)
+		return ret;
+
+	mutex_lock(&hdev->lock);
+	ret = venus_power_on(hdev);
+	if (!ret) {
+		hdev->suspended = false;
+		hdev->fw_unloaded = false;
+	}
+	mutex_unlock(&hdev->lock);
+
+	if (ret)
+		goto err_shutdown;
+
+	reinit_completion(&core->done);
+
+	ret = venus_core_init(core);
+	if (ret)
+		goto err_shutdown;
+
+	if (!wait_for_completion_timeout(&core->done,
+					 msecs_to_jiffies(venus_hw_rsp_timeout))) {
+		ret = -ETIMEDOUT;
+		goto err_shutdown;
+	}
+
+	if (core->error != HFI_ERR_NONE) {
+		ret = -EIO;
+		goto err_shutdown;
+	}
+
+	return 0;
+
+err_shutdown:
+	dev_err(core->dev, "failed to reload firmware (%d)\n", ret);
+
+	mutex_lock(&hdev->lock);
+	venus_shutdown(core);
+	hdev->power_enabled = false;
+	hdev->suspended = true;
+	hdev->fw_unloaded = true;
+	mutex_unlock(&hdev->lock);
+
+	return ret;
+}
+
 static int venus_resume(struct venus_core *core)
 {
 	struct venus_hfi_device *hdev = to_hfi_priv(core);
 	int ret = 0;
+
+	if (hdev->fw_unloaded)
+		return venus_resume_reload(core);
 
 	mutex_lock(&hdev->lock);
 
@@ -1649,6 +1744,9 @@ power_off:
 
 static int venus_suspend(struct venus_core *core)
 {
+	if (core->res->no_fw_power_ctrl)
+		return venus_suspend_unload(core);
+
 	if (IS_V3(core) || IS_V4(core) || IS_V6(core))
 		return venus_suspend_3xx(core);
 

@@ -418,6 +418,15 @@ static int vcodec_control_v4(struct venus_core *core, u32 coreid, bool enable)
 	u32 val;
 	int ret;
 
+	/*
+	 * Without firmware power control nothing switches the core on in
+	 * hardware mode, so keep its power domain under software control.
+	 */
+	if (core->res->no_fw_power_ctrl) {
+		core->hwmode_dev = true;
+		return 0;
+	}
+
 	ret = dev_pm_genpd_set_hwmode(core->pmdomains->pd_devs[coreid], !enable);
 	if (ret == -EOPNOTSUPP) {
 		core->hwmode_dev = false;
@@ -704,6 +713,7 @@ static int acquire_core(struct venus_inst *inst)
 {
 	struct venus_core *core = inst->core;
 	unsigned int coreid_mask = 0;
+	unsigned int kept_on;
 
 	if (inst->core_acquired)
 		return 0;
@@ -724,7 +734,11 @@ static int acquire_core(struct venus_inst *inst)
 		coreid_mask |= VIDC_CORE_ID_2;
 	}
 
-	return poweron_coreid(core, coreid_mask);
+	/* Cores left on by release_core() are still powered */
+	kept_on = coreid_mask & core->vcodec_kept_on;
+	core->vcodec_kept_on &= ~kept_on;
+
+	return poweron_coreid(core, coreid_mask & ~kept_on);
 }
 
 static int release_core(struct venus_inst *inst)
@@ -748,6 +762,16 @@ static int release_core(struct venus_inst *inst)
 			goto done;
 
 		coreid_mask |= VIDC_CORE_ID_2;
+	}
+
+	/*
+	 * Without firmware power control the firmware sets the video core up
+	 * only once after it boots, so the core stays on until the firmware
+	 * is shut down, see core_power_v4().
+	 */
+	if (core->res->no_fw_power_ctrl) {
+		core->vcodec_kept_on |= coreid_mask;
+		goto done;
 	}
 
 	ret = poweroff_coreid(core, coreid_mask);
@@ -1046,6 +1070,13 @@ static int core_power_v4(struct venus_core *core, int on)
 		if (ret < 0 && pmctrl)
 			pm_runtime_put_sync(pmctrl);
 	} else {
+		if (core->vcodec_kept_on) {
+			ret = poweroff_coreid(core, core->vcodec_kept_on);
+			if (ret)
+				return ret;
+			core->vcodec_kept_on = 0;
+		}
+
 		/* Drop the performance state vote */
 		if (core->opp_pmdomain)
 			dev_pm_opp_set_rate(dev, 0);

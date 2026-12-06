@@ -232,6 +232,8 @@ void hfi_session_destroy(struct venus_inst *inst)
 
 	mutex_lock(&core->lock);
 	list_del_init(&inst->list);
+	if (inst->lost)
+		atomic_dec(&core->lost_insts);
 	if (atomic_dec_and_test(&core->insts_count))
 		wake_up_var(&core->insts_count);
 	mutex_unlock(&core->lock);

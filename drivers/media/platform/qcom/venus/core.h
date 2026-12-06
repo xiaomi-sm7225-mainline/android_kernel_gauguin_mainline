@@ -98,6 +98,7 @@ struct venus_resources {
 	u32 cp_nonpixel_start;
 	u32 cp_nonpixel_size;
 	const char *fwname;
+	bool no_fw_power_ctrl;
 	const char *enc_nodename;
 	const char *dec_nodename;
 	const struct firmware_version *min_fw;
@@ -159,6 +160,7 @@ struct venus_format {
  * @lock:	a lock for this strucure
  * @instances:	a list_head of all instances
  * @insts_count:	num of instances
+ * @lost_insts:	num of instances whose session was lost in system sleep
  * @state:	the state of the venus core
  * @done:	a completion for sync HFI operations
  * @error:	an error returned during last HFI sync operations
@@ -177,6 +179,8 @@ struct venus_format {
  * @codecs_count: platform codecs count
  * @core0_usage_count: usage counter for core0
  * @core1_usage_count: usage counter for core1
+ * @vcodec_kept_on: mask of the idle video cores that were left powered on
+ * @sys_suspend_lost: open sessions were lost in system sleep, recover on resume
  * @root:	debugfs root directory
  * @venus_ver:	the venus firmware version
  * @dump_core:	a flag indicating that a core dump is required
@@ -219,6 +223,7 @@ struct venus_core {
 	struct mutex lock;
 	struct list_head instances;
 	atomic_t insts_count;
+	atomic_t lost_insts;
 	unsigned int state;
 	struct completion done;
 	unsigned int error;
@@ -237,6 +242,8 @@ struct venus_core {
 	unsigned int codecs_count;
 	unsigned int core0_usage_count;
 	unsigned int core1_usage_count;
+	unsigned int vcodec_kept_on;
+	bool sys_suspend_lost;
 	struct dentry *root;
 	struct firmware_version venus_ver;
 	unsigned long dump_core;
@@ -439,6 +446,7 @@ enum venus_inst_modes {
  * @done:	a completion for sync HFI operation
  * @error:	an error returned during last HFI sync operation
  * @session_error:	a flag rised by HFI interface in case of session error
+ * @lost:	the session was lost in system sleep
  * @ops:		HFI operations
  * @session_type:	the type of the session (decoder or encoder)
  * @hprop:	a union used as a holder by get property
@@ -510,6 +518,7 @@ struct venus_inst {
 	struct completion done;
 	unsigned int error;
 	bool session_error;
+	bool lost;
 	const struct hfi_inst_ops *ops;
 	u32 session_type;
 	union hfi_get_property hprop;
