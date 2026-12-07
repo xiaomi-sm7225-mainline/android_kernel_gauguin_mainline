@@ -152,6 +152,15 @@ static int wait_session_msg(struct venus_inst *inst)
 	return 0;
 }
 
+/*
+ * The firmware no longer knows the session: a recovery is in progress, or
+ * the session was lost in system sleep and the firmware was reloaded since.
+ */
+static bool session_gone(struct venus_inst *inst)
+{
+	return inst->lost || test_bit(0, &inst->core->sys_error);
+}
+
 int hfi_session_create(struct venus_inst *inst, const struct hfi_inst_ops *ops)
 {
 	struct venus_core *core = inst->core;
@@ -251,7 +260,7 @@ int hfi_session_deinit(struct venus_inst *inst)
 	if (inst->state < INST_INIT)
 		return -EINVAL;
 
-	if (test_bit(0, &inst->core->sys_error))
+	if (session_gone(inst))
 		goto done;
 
 	reinit_completion(&inst->done);
@@ -267,6 +276,14 @@ int hfi_session_deinit(struct venus_inst *inst)
 done:
 	inst->state = INST_UNINIT;
 
+	/* A new session can be started on this instance */
+	if (inst->lost) {
+		mutex_lock(&inst->core->lock);
+		inst->lost = false;
+		atomic_dec(&inst->core->lost_insts);
+		mutex_unlock(&inst->core->lock);
+	}
+
 	return 0;
 }
 EXPORT_SYMBOL_GPL(hfi_session_deinit);
@@ -276,7 +293,7 @@ int hfi_session_start(struct venus_inst *inst)
 	const struct hfi_ops *ops = inst->core->ops;
 	int ret;
 
-	if (test_bit(0, &inst->core->sys_error))
+	if (session_gone(inst))
 		return -EIO;
 
 	if (inst->state != INST_LOAD_RESOURCES)
@@ -303,7 +320,7 @@ int hfi_session_stop(struct venus_inst *inst)
 	const struct hfi_ops *ops = inst->core->ops;
 	int ret;
 
-	if (test_bit(0, &inst->core->sys_error))
+	if (session_gone(inst))
 		return -EIO;
 
 	if (inst->state != INST_START)
@@ -329,7 +346,7 @@ int hfi_session_continue(struct venus_inst *inst)
 {
 	struct venus_core *core = inst->core;
 
-	if (test_bit(0, &inst->core->sys_error))
+	if (session_gone(inst))
 		return -EIO;
 
 	if (core->res->hfi_version == HFI_VERSION_1XX)
@@ -344,7 +361,7 @@ int hfi_session_abort(struct venus_inst *inst)
 	const struct hfi_ops *ops = inst->core->ops;
 	int ret;
 
-	if (test_bit(0, &inst->core->sys_error))
+	if (session_gone(inst))
 		return -EIO;
 
 	reinit_completion(&inst->done);
@@ -366,7 +383,7 @@ int hfi_session_load_res(struct venus_inst *inst)
 	const struct hfi_ops *ops = inst->core->ops;
 	int ret;
 
-	if (test_bit(0, &inst->core->sys_error))
+	if (session_gone(inst))
 		return -EIO;
 
 	if (inst->state != INST_INIT)
@@ -392,7 +409,7 @@ int hfi_session_unload_res(struct venus_inst *inst)
 	const struct hfi_ops *ops = inst->core->ops;
 	int ret;
 
-	if (test_bit(0, &inst->core->sys_error))
+	if (session_gone(inst))
 		return -EIO;
 
 	if (inst->state != INST_STOP)
@@ -419,7 +436,7 @@ int hfi_session_flush(struct venus_inst *inst, u32 type, bool block)
 	const struct hfi_ops *ops = inst->core->ops;
 	int ret;
 
-	if (test_bit(0, &inst->core->sys_error))
+	if (session_gone(inst))
 		return -EIO;
 
 	reinit_completion(&inst->done);
@@ -442,7 +459,7 @@ int hfi_session_set_buffers(struct venus_inst *inst, struct hfi_buffer_desc *bd)
 {
 	const struct hfi_ops *ops = inst->core->ops;
 
-	if (test_bit(0, &inst->core->sys_error))
+	if (session_gone(inst))
 		return -EIO;
 
 	return ops->session_set_buffers(inst, bd);
@@ -454,7 +471,7 @@ int hfi_session_unset_buffers(struct venus_inst *inst,
 	const struct hfi_ops *ops = inst->core->ops;
 	int ret;
 
-	if (test_bit(0, &inst->core->sys_error))
+	if (session_gone(inst))
 		return -EIO;
 
 	reinit_completion(&inst->done);
@@ -479,7 +496,7 @@ int hfi_session_get_property(struct venus_inst *inst, u32 ptype,
 	const struct hfi_ops *ops = inst->core->ops;
 	int ret;
 
-	if (test_bit(0, &inst->core->sys_error))
+	if (session_gone(inst))
 		return -EIO;
 
 	if (inst->state < INST_INIT || inst->state >= INST_STOP)
@@ -505,7 +522,7 @@ int hfi_session_set_property(struct venus_inst *inst, u32 ptype, void *pdata)
 {
 	const struct hfi_ops *ops = inst->core->ops;
 
-	if (test_bit(0, &inst->core->sys_error))
+	if (session_gone(inst))
 		return -EIO;
 
 	if (inst->state < INST_INIT || inst->state >= INST_STOP)
@@ -519,7 +536,7 @@ int hfi_session_process_buf(struct venus_inst *inst, struct hfi_frame_data *fd)
 {
 	const struct hfi_ops *ops = inst->core->ops;
 
-	if (test_bit(0, &inst->core->sys_error))
+	if (session_gone(inst))
 		return -EIO;
 
 	if (fd->buffer_type == HFI_BUFFER_INPUT)
