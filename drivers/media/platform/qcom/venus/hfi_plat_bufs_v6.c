@@ -1263,6 +1263,8 @@ static int bufreq_enc(struct hfi_plat_buffers_params *params, u32 buftype,
 	const struct enc_bufsize_ops *enc_ops;
 	u32 width = params->width;
 	u32 height = params->height;
+	u32 out_width = params->out_width;
+	u32 out_height = params->out_height;
 	bool is_tenbit = params->enc.is_tenbit;
 	u32 num_bframes = params->enc.num_b_frames;
 	u32 codec = params->codec;
@@ -1299,12 +1301,13 @@ static int bufreq_enc(struct hfi_plat_buffers_params *params, u32 buftype,
 		hfi_bufreq_set_count_min(bufreq, version, MIN_INPUT_BUFFERS);
 		bufreq->size =
 			venus_helper_get_framesz_raw(params->hfi_color_fmt,
-						     width, height);
+						     out_width, out_height);
 	} else if (buftype == HFI_BUFFER_OUTPUT ||
 		   buftype == HFI_BUFFER_OUTPUT2) {
 		count_min = output_buffer_count(VIDC_SESSION_TYPE_ENC, codec);
 		hfi_bufreq_set_count_min(bufreq, version, count_min);
-		bufreq->size = calculate_enc_output_frame_size(width, height,
+		bufreq->size = calculate_enc_output_frame_size(out_width,
+							       out_height,
 							       rc_type);
 	} else if (buftype == HFI_BUFFER_INTERNAL_SCRATCH(version)) {
 		bufreq->size = enc_ops->scratch(width, height, work_mode,
