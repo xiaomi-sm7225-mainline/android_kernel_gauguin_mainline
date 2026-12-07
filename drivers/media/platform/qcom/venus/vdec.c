@@ -218,18 +218,21 @@ vdec_try_fmt_common(struct venus_inst *inst, struct v4l2_format *f)
 	pixmp->num_planes = fmt->num_planes;
 	pixmp->flags = 0;
 
-	szimage = venus_helper_get_framesz(pixmp->pixelformat, pixmp->width,
-					   pixmp->height);
-
 	if (f->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
+		u32 align = venus_helper_get_opb_stride_align(inst);
 		unsigned int stride = pixmp->width;
 
 		if (pixmp->pixelformat == V4L2_PIX_FMT_P010)
 			stride *= 2;
 
+		szimage = venus_helper_get_framesz(pixmp->pixelformat,
+						   ALIGN(pixmp->width, align),
+						   pixmp->height);
 		pfmt[0].sizeimage = szimage;
-		pfmt[0].bytesperline = ALIGN(stride, 128);
+		pfmt[0].bytesperline = ALIGN(stride, align);
 	} else {
+		szimage = venus_helper_get_framesz(pixmp->pixelformat,
+						   pixmp->width, pixmp->height);
 		pfmt[0].sizeimage = clamp_t(u32, pfmt[0].sizeimage, 0, SZ_8M);
 		pfmt[0].sizeimage = max(pfmt[0].sizeimage, szimage);
 		pfmt[0].bytesperline = 0;
@@ -394,7 +397,10 @@ static int vdec_s_fmt(struct file *file, void *fh, struct v4l2_format *f)
 	else if (f->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
 		inst->fmt_cap = fmt;
 		inst->output2_buf_size =
-			venus_helper_get_framesz(pixfmt_cap, orig_pixmp.width, orig_pixmp.height);
+			venus_helper_get_framesz(pixfmt_cap,
+						 ALIGN(orig_pixmp.width,
+						       venus_helper_get_opb_stride_align(inst)),
+						 orig_pixmp.height);
 	}
 
 	return 0;
@@ -765,6 +771,7 @@ static int vdec_output_conf(struct venus_inst *inst)
 	struct hfi_buffer_requirements bufreq;
 	u32 width = inst->width;
 	u32 height = inst->height;
+	u32 opb_width = ALIGN(width, venus_helper_get_opb_stride_align(inst));
 	u32 out_fmt, out2_fmt;
 	bool ubwc = false;
 	u32 ptype;
@@ -808,9 +815,11 @@ static int vdec_output_conf(struct venus_inst *inst)
 		return ret;
 
 	inst->output_buf_size =
-			venus_helper_get_framesz_raw(out_fmt, width, height);
+		venus_helper_get_framesz_raw(out_fmt, is_ubwc_fmt(out_fmt) ?
+					     width : opb_width, height);
 	inst->output2_buf_size =
-			venus_helper_get_framesz_raw(out2_fmt, width, height);
+		venus_helper_get_framesz_raw(out2_fmt, is_ubwc_fmt(out2_fmt) ?
+					     width : opb_width, height);
 
 	if (is_ubwc_fmt(out_fmt)) {
 		inst->opb_buftype = HFI_BUFFER_OUTPUT2;
@@ -1013,7 +1022,8 @@ static int vdec_queue_setup(struct vb2_queue *q,
 	case V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE:
 		*num_planes = inst->fmt_cap->num_planes;
 		sizes[0] = venus_helper_get_framesz(inst->fmt_cap->pixfmt,
-						    inst->width,
+						    ALIGN(inst->width,
+							  venus_helper_get_opb_stride_align(inst)),
 						    inst->height);
 		inst->output_buf_size = sizes[0];
 		*num_buffers = max(*num_buffers, out_num);

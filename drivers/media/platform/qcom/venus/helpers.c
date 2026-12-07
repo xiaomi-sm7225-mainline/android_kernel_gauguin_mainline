@@ -1215,6 +1215,21 @@ int venus_helper_set_work_mode(struct venus_inst *inst)
 }
 EXPORT_SYMBOL_GPL(venus_helper_set_work_mode);
 
+/*
+ * The V6 MPEG-2 decoder writes the bottom field of a picture to the linear
+ * output at the stride rounded down to a multiple of 256 bytes, which
+ * corrupts the picture unless the stride is a multiple of 256.
+ */
+u32 venus_helper_get_opb_stride_align(struct venus_inst *inst)
+{
+	if (IS_V6(inst->core) && inst->session_type == VIDC_SESSION_TYPE_DEC &&
+	    inst->fmt_out && inst->fmt_out->pixfmt == V4L2_PIX_FMT_MPEG2)
+		return 256;
+
+	return 128;
+}
+EXPORT_SYMBOL_GPL(venus_helper_get_opb_stride_align);
+
 int venus_helper_set_format_constraints(struct venus_inst *inst)
 {
 	const u32 ptype = HFI_PROPERTY_PARAM_UNCOMPRESSED_PLANE_ACTUAL_CONSTRAINTS_INFO;
@@ -1229,12 +1244,14 @@ int venus_helper_set_format_constraints(struct venus_inst *inst)
 
 	pconstraint.buffer_type = HFI_BUFFER_OUTPUT2;
 	pconstraint.num_planes = 2;
-	pconstraint.plane_format[0].stride_multiples = 128;
+	pconstraint.plane_format[0].stride_multiples =
+		venus_helper_get_opb_stride_align(inst);
 	pconstraint.plane_format[0].max_stride = 8192;
 	pconstraint.plane_format[0].min_plane_buffer_height_multiple = 32;
 	pconstraint.plane_format[0].buffer_alignment = 256;
 
-	pconstraint.plane_format[1].stride_multiples = 128;
+	pconstraint.plane_format[1].stride_multiples =
+		venus_helper_get_opb_stride_align(inst);
 	pconstraint.plane_format[1].max_stride = 8192;
 	pconstraint.plane_format[1].min_plane_buffer_height_multiple = 16;
 	pconstraint.plane_format[1].buffer_alignment = 256;
