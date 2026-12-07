@@ -1232,6 +1232,13 @@ pkt_session_set_property_4xx(struct hfi_session_set_property_pkt *pkt,
 		pkt->shdr.hdr.size += sizeof(u32) + sizeof(*cu);
 		break;
 	}
+	case HFI_PROPERTY_PARAM_SECURE_SESSION: {
+		u32 *in = pdata, *secure = prop_data;
+
+		*secure = *in;
+		pkt->shdr.hdr.size += sizeof(u32) * 2;
+		break;
+	}
 	case HFI_PROPERTY_PARAM_VENC_HDR10_PQ_SEI: {
 		struct hfi_hdr10_pq_sei *in = pdata, *hdr10 = prop_data;
 

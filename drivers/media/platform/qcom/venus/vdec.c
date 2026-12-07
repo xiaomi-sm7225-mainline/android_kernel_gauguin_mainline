@@ -774,6 +774,19 @@ static int vdec_output_conf(struct venus_inst *inst)
 	if (ret)
 		return ret;
 
+	/*
+	 * Some V6 firmware leaves the content protection mode unknown until
+	 * it is set, and the VPx decoder then rejects all internal buffers.
+	 */
+	if (IS_V6(core)) {
+		u32 secure = 0;
+
+		ptype = HFI_PROPERTY_PARAM_SECURE_SESSION;
+		ret = hfi_session_set_property(inst, ptype, &secure);
+		if (ret)
+			return ret;
+	}
+
 	if (core->res->hfi_version == HFI_VERSION_1XX) {
 		ptype = HFI_PROPERTY_PARAM_VDEC_CONTINUE_DATA_TRANSFER;
 		ret = hfi_session_set_property(inst, ptype, &en);
