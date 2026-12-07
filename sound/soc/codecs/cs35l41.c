@@ -1026,6 +1026,10 @@ static int cs35l41_set_pdata(struct cs35l41_private *cs35l41)
 	if (ret)
 		return ret;
 
+	/* CS35L41LV: boost follows the Class H target, with limiting */
+	if (cs35l41->no_hibernate && hw_cfg->bst_type == CS35L41_INT_BOOST)
+		regmap_write(cs35l41->regmap, CS35L41_BSTCVRT_VCTRL2, 0x5);
+
 	/* Optional */
 	if (hw_cfg->dout_hiz <= CS35L41_ASP_DOUT_HIZ_MASK && hw_cfg->dout_hiz >= 0)
 		regmap_update_bits(cs35l41->regmap, CS35L41_SP_HIZ_CTRL, CS35L41_ASP_DOUT_HIZ_MASK,
@@ -1240,9 +1244,12 @@ static int cs35l41_dsp_init(struct cs35l41_private *cs35l41)
 		dev_err(cs35l41->dev, "Write DSP1RX5_SRC: %d failed: %d\n", dsp1rx5_src, ret);
 		goto err_dsp;
 	}
-	ret = regmap_write(cs35l41->regmap, CS35L41_DSP1_RX6_SRC, CS35L41_INPUT_SRC_VBSTMON);
+	/* The CS35L41LV protection firmware takes the Class H target on RX6 */
+	ret = regmap_write(cs35l41->regmap, CS35L41_DSP1_RX6_SRC,
+			   cs35l41->no_hibernate ? CS35L41_INPUT_SRC_CLASSH :
+						   CS35L41_INPUT_SRC_VBSTMON);
 	if (ret < 0) {
-		dev_err(cs35l41->dev, "Write CS35L41_INPUT_SRC_VBSTMON failed: %d\n", ret);
+		dev_err(cs35l41->dev, "Write DSP1RX6_SRC failed: %d\n", ret);
 		goto err_dsp;
 	}
 	ret = regmap_write(cs35l41->regmap, CS35L41_DSP1_RX7_SRC,
