@@ -90,6 +90,16 @@ bool venus_helper_check_codec(struct venus_inst *inst, u32 v4l2_pixfmt)
 }
 EXPORT_SYMBOL_GPL(venus_helper_check_codec);
 
+static void set_dec_extradata(struct venus_inst *inst,
+			      struct hfi_frame_data *fdata)
+{
+	if (!inst->dec_extradata_va)
+		return;
+
+	fdata->extradata_addr = inst->dec_extradata_da;
+	fdata->extradata_size = VDEC_EXTRADATA_SIZE;
+}
+
 static void free_dpb_buf(struct venus_inst *inst, struct intbuf *buf)
 {
 	ida_free(&inst->dpb_ids, buf->dpb_out_tag);
@@ -129,6 +139,7 @@ int venus_helper_queue_dpb_bufs(struct venus_inst *inst)
 		}
 
 		fdata.clnt_data = buf->dpb_out_tag;
+		set_dec_extradata(inst, &fdata);
 
 		ret = hfi_session_process_buf(inst, &fdata);
 		if (ret)
@@ -530,6 +541,7 @@ session_process_buf(struct venus_inst *inst, struct vb2_v4l2_buffer *vbuf)
 			fdata.buffer_type = inst->opb_buftype;
 		fdata.filled_len = 0;
 		fdata.offset = 0;
+		set_dec_extradata(inst, &fdata);
 	}
 
 	return hfi_session_process_buf(inst, &fdata);

@@ -435,6 +435,8 @@ enum venus_inst_modes {
  * @dpb_fmt:		decoded picture buffer raw format
  * @opb_buftype:	output picture buffer type
  * @opb_fmt:		output picture buffer raw format
+ * @dec_extradata_va:	decoder output extradata buffer, CPU cookie
+ * @dec_extradata_da:	decoder output extradata buffer, device address
  * @reconfig:	a flag raised by decoder when the stream resolution changed
  * @hfi_codec:		current codec for this instance in HFI space
  * @sequence_cap:	a sequence counter for capture queue
@@ -507,6 +509,8 @@ struct venus_inst {
 	u32 dpb_fmt;
 	u32 opb_buftype;
 	u32 opb_fmt;
+	void *dec_extradata_va;
+	dma_addr_t dec_extradata_da;
 	bool reconfig;
 	u32 hfi_codec;
 	u32 sequence_cap;

@@ -6,10 +6,13 @@
 #ifndef __VENUS_HELPERS_H__
 #define __VENUS_HELPERS_H__
 
+#include <linux/sizes.h>
 #include <media/videobuf2-v4l2.h>
 
 struct venus_inst;
 struct venus_core;
+
+#define VDEC_EXTRADATA_SIZE	SZ_16K
 
 bool venus_helper_check_codec(struct venus_inst *inst, u32 v4l2_pixfmt);
 struct vb2_v4l2_buffer *venus_helper_find_buf(struct venus_inst *inst,

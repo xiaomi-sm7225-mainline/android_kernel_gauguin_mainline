@@ -1703,6 +1703,16 @@ static int m2m_queue_init(void *priv, struct vb2_queue *src_vq,
 	return vb2_queue_init(dst_vq);
 }
 
+static void vdec_free_extradata(struct venus_inst *inst)
+{
+	if (!inst->dec_extradata_va)
+		return;
+
+	dma_free_attrs(inst->core->dev, VDEC_EXTRADATA_SIZE,
+		       inst->dec_extradata_va, inst->dec_extradata_da,
+		       DMA_ATTR_NO_KERNEL_MAPPING);
+}
+
 static int vdec_open(struct file *file)
 {
 	struct venus_core *core = video_drvdata(file);
@@ -1732,11 +1742,26 @@ static int vdec_open(struct file *file)
 	init_waitqueue_head(&inst->reconf_wait);
 	inst->nonblock = file->f_flags & O_NONBLOCK;
 
+	/*
+	 * The VPx decoder of some V6 firmware rejects output buffers that come
+	 * without an extradata buffer, so give the firmware a scratch one.
+	 */
+	if (IS_V6(core)) {
+		inst->dec_extradata_va =
+			dma_alloc_attrs(core->dev, VDEC_EXTRADATA_SIZE,
+					&inst->dec_extradata_da, GFP_KERNEL,
+					DMA_ATTR_NO_KERNEL_MAPPING);
+		if (!inst->dec_extradata_va) {
+			ret = -ENOMEM;
+			goto err_free;
+		}
+	}
+
 	venus_helper_init_instance(inst);
 
 	ret = vdec_ctrl_init(inst);
 	if (ret)
-		goto err_free;
+		goto err_free_extradata;
 
 	vdec_inst_init(inst);
 
@@ -1776,6 +1801,8 @@ err_m2m_dev_release:
 	v4l2_m2m_release(inst->m2m_dev);
 err_ctrl_deinit:
 	v4l2_ctrl_handler_free(&inst->ctrl_handler);
+err_free_extradata:
+	vdec_free_extradata(inst);
 err_free:
 	kfree(inst);
 	return ret;
@@ -1791,6 +1818,7 @@ static int vdec_close(struct file *file)
 	ida_destroy(&inst->dpb_ids);
 	vdec_pm_put(inst, false);
 
+	vdec_free_extradata(inst);
 	kfree(inst);
 	return 0;
 }
